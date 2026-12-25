@@ -359,12 +359,32 @@ func tongctlTestRequest(method, target, authorization string) *http.Request {
 }
 
 func TestServeProxyTongctlSocket(t *testing.T) {
-	t.Run("43자 키", func(t *testing.T) { tongctlTestSocket(t, tongctlTestKey(0)) })
-	t.Run("64자 키", func(t *testing.T) { tongctlTestSocket(t, tongctlTestHexKey(0xa1)) })
+	t.Run("43자 키", func(t *testing.T) { tongctlTestSocket(t, tongctlTestKey(0), browserTestSend) })
+	t.Run("64자 키", func(t *testing.T) { tongctlTestSocket(t, tongctlTestHexKey(0xa1), browserTestSend) })
+	// 중계 계층은 Tangdown을 해석하지 않는다. 마스크를 포함한 등록 프레임의 바이트를 대조한다.
+	for name, optional := range map[string]string{
+		"기존 등록":    "",
+		"선택 규칙 해제": `,"subscription_rules":[]`,
+		"선택 규칙 전달": `,"subscription_rules":[{"topic":"synthetic.event","tangdown":"# 합성 중계 시험\n"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := []byte(`{"type":"register","version":1,"instance":"sample","publish":[],"subscribe":["synthetic.event"]` + optional + "}")
+			frame := []byte{0x81, byte(len(payload)) | 0x80}
+			if len(payload) > 125 {
+				frame = []byte{0x81, 0xfe, byte(len(payload) >> 8), byte(len(payload))}
+			}
+			mask := [4]byte{1, 2, 3, 4}
+			frame = append(frame, mask[:]...)
+			for i, v := range payload {
+				frame = append(frame, v^mask[i%4])
+			}
+			tongctlTestSocket(t, tongctlTestKey(0), string(frame))
+		})
+	}
 }
 
 // tongctlTestSocket은 key로 연 WebSocket이 양방향으로 중계되고 키가 집계와 로그에 남지 않는지 본다.
-func tongctlTestSocket(t *testing.T, key string) {
+func tongctlTestSocket(t *testing.T, key, send string) {
 	t.Helper()
 	var logs bytes.Buffer
 	previous := log.Writer()
@@ -382,7 +402,7 @@ func tongctlTestSocket(t *testing.T, key string) {
 		conn.SetDeadline(time.Now().Add(relayTestWait))
 		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
 			"Sec-WebSocket-Accept: "+browserTestAccept+"\r\n\r\n"+browserTestPush)
-		frame := make([]byte, len(browserTestSend))
+		frame := make([]byte, len(send))
 		io.ReadFull(stream, frame)
 		received <- string(frame)
 		io.WriteString(conn, browserTestReply)
@@ -408,14 +428,14 @@ func tongctlTestSocket(t *testing.T, key string) {
 	if _, err := io.ReadFull(stream, push); err != nil || string(push) != browserTestPush {
 		t.Fatal("원본이 먼저 보낸 프레임이 다름")
 	}
-	if _, err := io.WriteString(conn, browserTestSend); err != nil {
+	if _, err := io.WriteString(conn, send); err != nil {
 		t.Fatal("프레임을 보내지 못함")
 	}
 	reply := make([]byte, len(browserTestReply))
 	if _, err := io.ReadFull(stream, reply); err != nil || string(reply) != browserTestReply {
 		t.Fatal("원본이 답한 프레임이 다름")
 	}
-	if <-received != browserTestSend {
+	if <-received != send {
 		t.Error("원본이 받은 프레임이 다름")
 	}
 	stop()
