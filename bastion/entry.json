@@ -1,6 +1,6 @@
 {
   "mode": "bastion",
-  "host": "tm.parkjunwoo.com",
+  "host": "jw.tongmun.com",
   "upstream": "https://127.0.0.1:18444",
   "policy": "tongmun"
 }

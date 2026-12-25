@@ -6,7 +6,7 @@
 
 1. 지정한 CloudFront 배포의 VPC Origin만 전용 원본으로 허용한다. 보안 그룹에는 CloudFront 서비스 관리 그룹을 지정한다. 다른 배포의 접근까지 구분하도록 배포별 비밀 헤더를 추가한다. 웹 포트를 공인 인터넷이나 VPC 전체에 허용하지 않는다.
 2. 전용 Apache 2.4.47 이상에서 [httpd.conf](httpd.conf)를 포함한다. TLS 1.2 이상, Host 일치, 승인한 VPC Origin ENI 주소를 확인하고 웹 전용 Unix 소켓으로 넘긴다. mod_ssl, mod_authz_core, mod_authz_host, mod_proxy, mod_proxy_http, mod_reqtimeout이 필요하다. mod_remoteip와 다른 vhost, 원문 요청 로그를 함께 쓰지 않는다. 상태 코드와 시각만 기록하며 요청 정보가 포함될 수 있는 Apache 오류 로그는 남기지 않는다. 따라서 오류 상세 진단에는 별도 비식별 관측이 필요하다.
-3. 바스티온의 `gateman serve`가 배포 증명, 국가, 접속자 주소와 차단 목록을 확인한다. 허용한 요청만 웹 전용 루프백 18444로 전달한다. 고정된 서버 이름 `tm.parkjunwoo.com`과 전용 CA로 GateMan 서버 인증서를 검증하고 TLS 1.3으로 다시 암호화한다. 서버가 바스티온의 인증서를 요청하지 않으면 HTTP 전송 전에 접속을 중단한다.
+3. 바스티온의 `gateman serve`가 배포 증명, 국가, 접속자 주소와 차단 목록을 확인한다. 허용한 요청만 웹 전용 루프백 18444로 전달한다. 고정된 서버 이름 `jw.tongmun.com`과 전용 CA로 GateMan 서버 인증서를 검증하고 TLS 1.3으로 다시 암호화한다. 서버가 바스티온의 인증서를 요청하지 않으면 HTTP 전송 전에 접속을 중단한다.
 4. SSH 역방향 터널의 집 쪽 목적지는 통문용 GateMan의 HTTPS 8444 한 곳으로 제한한다. GateMan에서 `ip.json`과 전용 클라이언트 CA, 바스티온 인증서 지문 고정을 활성화해야 한다. GateMan은 정책·장부를 즉시 집행하고 통문 원본을 다시 인증한다. 연결 실패 시 원본 직통으로 우회하지 않는다. GateMan의 실서비스 대상 제한은 터널 클라이언트 격리와 NetworkPolicy로도 확인한다.
 5. 기기 mTLS 8443은 이 HTTP 경로에 넣지 않는다. 기존 기기용 터널과 키, 인증서, 리스너를 공유하지 않는다. WS 업그레이드 뒤 프레임과 이미 열린 세션의 인가는 통문이 맡는다.
 
