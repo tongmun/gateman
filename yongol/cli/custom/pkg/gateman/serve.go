@@ -129,8 +129,10 @@ func parseServeConfig(data []byte) (serveConfig, error) {
 
 func (c serveConfig) allowed() bool {
 	switch c.mode {
-	case serveModeTongmun, serveModePrivate:
+	case serveModeTongmun:
 		return c.host == serveTongmunHost && c.upstream == serveTongmunUpstream
+	case serveModePrivate:
+		return c.host == servePrivateHost && c.upstream == serveTongmunUpstream
 	case serveModeRemote:
 		return serveExternal(c.host) && !strings.HasSuffix(c.host, ".invalid") && c.upstream == serveTongmunUpstream
 	case serveModeWebsite:

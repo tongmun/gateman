@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -22,7 +23,8 @@ func TestPrivateEntry(t *testing.T) {
 			t.Fatal("합성 파일 준비 실패")
 		}
 	}
-	config := strings.Replace(serveTestTongmun, "tongmun", "private", 1)
+	const host = "bootstrap.tongmun.invalid"
+	config := strings.Replace(strings.Replace(serveTestTongmun, "tongmun", "private", 1), serveTongmunHost, host, 1)
 	put("entry.json", config)
 	put("tongmun.yaml", contractSpec)
 	cert, key := serveTestPair(t, privateService, x509.ExtKeyUsageServerAuth, time.Hour)
@@ -33,6 +35,33 @@ func TestPrivateEntry(t *testing.T) {
 	entry, err := loadServe(dir, dir)
 	if err != nil || !entry.private || entry.relay != "" || entry.requireGuard(nil) == nil {
 		t.Fatal("비공개 진입점 설정 실패")
+	}
+	for _, bad := range []string{
+		serveTongmunHost, privateService, "other.tongmun.invalid", "a." + host, host + ".", host + ":8444", "Bootstrap.tongmun.invalid", "",
+	} {
+		if _, err := parseServeConfig([]byte(strings.Replace(config, host, bad, 1))); err != errServeConfig {
+			t.Errorf("비공개 설정이 다른 Host %q 수락", bad)
+		}
+	}
+	if _, err := parseServeConfig([]byte(strings.Replace(serveTestTongmun, serveTongmunHost, host, 1))); err != errServeConfig {
+		t.Error("공개 통문 설정이 비공개 Host 수락")
+	}
+	// 등록하지 않은 경로의 404는 Host 검사를 지나 계약 집행에 닿았다는 뜻이다.
+	for _, c := range []struct {
+		host string
+		want int
+	}{
+		{host, http.StatusNotFound},
+		{serveTongmunHost, http.StatusMisdirectedRequest},
+		{privateService, http.StatusMisdirectedRequest},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/missing", nil)
+		r.Host = c.host
+		w := httptest.NewRecorder()
+		entry.handler.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Errorf("Host %q: 상태 %d, 기대 %d", c.host, w.Code, c.want)
+		}
 	}
 	if _, _, err := privateTrust(dir); err == nil {
 		t.Fatal("전용 CA 필수")

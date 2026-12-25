@@ -13,7 +13,7 @@
 
 - `tongmun`: `host` 는 `jw.tongmun.com`, `upstream` 은 `https://tongmun-https.tongmun.svc:8444` 로 고정한다.
 - `website`: 관리자가 정한 서비스로 전달한다. 합성 예제의 `host` 는 `site.example.invalid`, `upstream` 은 `https://site.site.svc:8443` 이다.
-- `private`: 통문과 같은 Host·목적지·입력 검사·계약을 사용한다. 서버 인증서 이름은 `gateman-tongmun.gateman.svc`다. 검증 전용 CA와 인증서 지문을 확인하고 직접 연결의 사설 IP만 사용한다. 전용 PostgreSQL 차단·감사 장부와 원본 TLS를 준비 검사한다. 바스티온·WAF와 8443은 사용하지 않는다.
+- `private`: `host` 는 `bootstrap.tongmun.invalid` 로 고정한다. 목적지·입력 검사·계약은 통문과 같다. 서버 인증서 이름은 `gateman-tongmun.gateman.svc`다. 검증 전용 CA와 인증서 지문을 확인하고 직접 연결의 사설 IP만 사용한다. 전용 PostgreSQL 차단·감사 장부와 원본 TLS를 준비 검사한다. 바스티온·WAF와 8443은 사용하지 않는다.
 
 세 모드 모두 `:8444` 에서 외부 HTTPS를 받는다. `tongmun` 은 별도로 `:8443` 에서 받은 상호 TLS 연결을 종료하지 않고 암호화된 원문 그대로 `tongmun.tongmun.svc:8443` 에 넘긴다.
 

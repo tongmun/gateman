@@ -34,7 +34,7 @@ patches:
     patch: |-
       - op: replace
         path: /data/entry.json
-        value: '{"mode":"private","host":"jw.tongmun.com","upstream":"https://tongmun-https.tongmun.svc:8444","policy":"tongmun"}'
+        value: '{"mode":"private","host":"bootstrap.tongmun.invalid","upstream":"https://tongmun-https.tongmun.svc:8444","policy":"tongmun"}'
   - target:
       kind: Service
       name: gateman-tongmun

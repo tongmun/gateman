@@ -10,7 +10,7 @@
 
 ## 준비 조건
 
-- 서버는 `gateman-tongmun.gateman.svc` 인증서를 사용한다. 검증 Job은 `tongmun` 네임스페이스의 `app.kubernetes.io/name=verify-bootstrap`으로 제한한다. 직접 연결과 사설 파드 IP 보존이 필요하다. TLS 1.3과 HTTP/1.1을 사용하며 HTTP Host는 `jw.tongmun.com`이다. 전달자·내부 신원 헤더는 거절한다.
+- 서버는 `gateman-tongmun.gateman.svc` 인증서를 사용한다. 검증 Job은 `tongmun` 네임스페이스의 `app.kubernetes.io/name=verify-bootstrap`으로 제한한다. 직접 연결과 사설 파드 IP 보존이 필요하다. TLS 1.3과 HTTP/1.1을 사용하며 HTTP Host는 `bootstrap.tongmun.invalid` 하나만 허용한다. 이 이름은 DNS에 등록하지 않는다. 검증 Job은 서비스 주소로 연결하고 TLS 서버 이름과 별도로 Host를 지정한다. GateMan은 이 Host를 통문 원본에도 그대로 전달한다. 전달자·내부 신원 헤더는 거절한다.
 - `gateman` 네임스페이스의 `gateman-tongmun-tls` Secret에는 서버 `tls.crt`·`tls.key`, 통문 원본 신뢰용 `ca.crt`, 검증 Job 전용 `verify-ca.crt`와 직접 서명된 공개 인증서 한 장 `verify.crt`가 필요하다. 기동 때 읽은 인증서 DER의 SHA-256 지문을 고정한다. 검증 Job의 개인 키는 공유하지 않는다. 교체 후 파드를 재시작한다.
 - PostgreSQL의 `postgres.postgres.svc` 이름 검증 TLS와 별도 계정을 준비한다. `gateman-tongmun-db` Secret은 `database`, `username`, `pgpass`, `ca.crt`를 제공한다. 관리자가 전용 계정 이름을 `role`로 지정해 [차단 장부](../gateman-ip.sql)와 [감사 테이블](audit.sql)을 차례로 준비한다. 기존 공개 장부와 스키마를 공유하지 않는다.
 - kubelet 전용 8081의 `GET /readyz`는 차단 장부 조회, 감사 쓰기와 롤백, 인증서 유효 기간, 통문 원본 TLS 연결, 8444 리스너를 확인한다. 인증서·설정 또는 초기 DB 연결 실패는 기동을 중단한다. 프로브 실패는 503이며 복구 후 다시 검사한다. 프로브가 원본의 업무 응답이나 검증 Job 개인 키의 소유까지 확인하지는 않는다.

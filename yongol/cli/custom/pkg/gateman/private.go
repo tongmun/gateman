@@ -17,6 +17,7 @@ import (
 
 const (
 	serveModePrivate = "private"
+	servePrivateHost = "bootstrap.tongmun.invalid" // 외부 DNS에 존재할 수 없는 설치 검증 전용 이름
 	privateService   = "gateman-tongmun.gateman.svc"
 )
 
