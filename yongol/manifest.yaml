@@ -1,0 +1,13 @@
+apiVersion: yongol/v1
+kind: Project
+metadata:
+  name: gateman
+  version: "0.1.0"
+  description: 합성 통문 요청 한 건의 검증
+roles: []
+backend:
+  module: gateman
+  controller: opencli
+  tangdown: ko
+frontend:
+  enabled: false

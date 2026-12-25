@@ -2,12 +2,11 @@ package gateman
 
 import (
 	"errors"
-	"net/http"
 	"sync/atomic"
 	"time"
 
 	"gateman/internal/tangdown/cli/services/policy"
-	"gateman/pkg/hacker"
+	"hacker/pkg/hacker"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 )
@@ -185,7 +184,7 @@ func newGate(l restrictions, q *queue, enforce bool) *gate {
 
 // checkHTTP는 요청을 계약과 대조한 결과를 관측에 더해 판정한다.
 // 계약이 없으면 미지원으로 관찰한다. 컴파일 오류 진단은 호출자가 받는다.
-func (g *gate) checkHTTP(o observation, c *contract, r *http.Request, body []byte) verdict {
+func (g *gate) checkHTTP(o observation, c *contract, r *request, body []byte) verdict {
 	o.contractIssue = contractUnsupported
 	if c != nil {
 		o.contractIssue = c.inspect(r, body)

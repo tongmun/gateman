@@ -1,0 +1,9 @@
+features:
+  - id: app
+    name: GateMan
+    desc: 합성 통문 요청 한 건의 검증
+    ops:
+      - op: Check
+        path: gateman check
+        desc: 합성 통문 요청 한 건의 검증
+        public: true

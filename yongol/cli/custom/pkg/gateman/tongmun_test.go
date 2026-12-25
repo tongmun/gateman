@@ -17,9 +17,15 @@ import (
 // 통문 저장소의 실제 명세를 그대로 읽는다. 사본은 두지 않는다.
 var tongmunSpec = filepath.Join("..", "..", "..", "..", "..", "..", "tongmun", "yongol", "cli", "api", "openapi.yaml")
 
+// 용골 생성 경로(artifacts/backend/pkg/gateman)는 원본보다 한 단계 얕다.
+var tongmunSpecFromArtifacts = filepath.Join("..", "..", "..", "..", "..", "tongmun", "yongol", "cli", "api", "openapi.yaml")
+
 func tongmunContract(t *testing.T) *contract {
 	t.Helper()
 	spec, err := os.ReadFile(tongmunSpec)
+	if errors.Is(err, fs.ErrNotExist) {
+		spec, err = os.ReadFile(tongmunSpecFromArtifacts)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		t.Skip("같은 작업 공간에 통문 명세가 없어 건너뛴다")
 	}
@@ -34,17 +40,17 @@ func tongmunContract(t *testing.T) *contract {
 }
 
 // 실패해도 요청 값은 출력하지 않는다. 사례 이름과 고정된 판정 문자열만 남긴다.
-func wantTongmunIssue(t *testing.T, c *contract, r *http.Request, body []byte, want contractIssue) {
+func wantTongmunIssue(t *testing.T, c *contract, r *request, body []byte, want contractIssue) {
 	t.Helper()
 	if got := c.inspect(r, body); got != want {
 		t.Errorf("판정 = %q, 기대 = %q", got, want)
 	}
 }
 
-func tongmunPost(target string, body []byte) *http.Request {
+func tongmunPost(target string, body []byte) *request {
 	r := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
-	return r
+	return asRequest(r)
 }
 
 func tongmunJSON(t *testing.T, value map[string]any) []byte {
@@ -146,13 +152,13 @@ func TestTongmunPublicationEnvelope(t *testing.T) {
 
 	t.Run("charset과 정의하지 않은 헤더", func(t *testing.T) {
 		r := tongmunPost("/v1/messages", valid)
-		r.Header.Set("Content-Type", "application/json; charset=utf-8")
-		r.Header.Set("X-Synthetic", "1")
+		http.Header(r.Header).Set("Content-Type", "application/json; charset=utf-8")
+		http.Header(r.Header).Set("X-Synthetic", "1")
 		wantTongmunIssue(t, c, r, valid, contractOK)
 	})
 	t.Run("다른 미디어 형식", func(t *testing.T) {
 		r := tongmunPost("/v1/messages", valid)
-		r.Header.Set("Content-Type", "text/plain")
+		http.Header(r.Header).Set("Content-Type", "text/plain")
 		wantTongmunIssue(t, c, r, valid, contractMedia)
 	})
 	t.Run("필수 본문 없음", func(t *testing.T) {
@@ -222,7 +228,7 @@ func TestTongmunQueries(t *testing.T) {
 		{"확인 코드 중복", "/v1/login/requests?user_code=A&user_code=B", contractAmbiguous},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wantTongmunIssue(t, c, httptest.NewRequest(http.MethodGet, tc.target, nil), nil, tc.want)
+			wantTongmunIssue(t, c, asRequest(httptest.NewRequest(http.MethodGet, tc.target, nil)), nil, tc.want)
 		})
 	}
 }
@@ -230,15 +236,15 @@ func TestTongmunQueries(t *testing.T) {
 func TestTongmunRoutes(t *testing.T) {
 	c := tongmunContract(t)
 	t.Run("없는 경로", func(t *testing.T) {
-		wantTongmunIssue(t, c, httptest.NewRequest(http.MethodGet, "/v1/synthetic", nil), nil, contractRoute)
+		wantTongmunIssue(t, c, asRequest(httptest.NewRequest(http.MethodGet, "/v1/synthetic", nil)), nil, contractRoute)
 	})
 	t.Run("없는 메서드", func(t *testing.T) {
-		wantTongmunIssue(t, c, httptest.NewRequest(http.MethodDelete, "/v1/messages", nil), nil, contractMethod)
+		wantTongmunIssue(t, c, asRequest(httptest.NewRequest(http.MethodDelete, "/v1/messages", nil)), nil, contractMethod)
 	})
 	t.Run("본문을 정의하지 않은 요청의 본문", func(t *testing.T) {
 		body := []byte(`{}`)
 		r := httptest.NewRequest(http.MethodGet, "/v1/deliveries", bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
-		wantTongmunIssue(t, c, r, body, contractExtra)
+		wantTongmunIssue(t, c, asRequest(r), body, contractExtra)
 	})
 }

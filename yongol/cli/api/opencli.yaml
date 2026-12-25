@@ -1,0 +1,17 @@
+opencliVersion: 1.0.0-alpha.16
+info:
+  title: GateMan
+  summary: 합성 통문 요청 한 건의 검증
+  version: 0.1.0
+  binary: gateman
+commands:
+  "gateman check":
+    kind: action
+    summary: 합성 통문 요청 한 건의 검증
+    description: 합성 JSON만 받는다. 민감정보나 실서비스의 요청을 입력하지 않는다.
+    x-tangdown: Check
+    args:
+      - name: input
+        summary: synthetic이 true인 합성 요청 JSON 한 건
+        type: string
+        required: true

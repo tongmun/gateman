@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"gateman/pkg/hacker"
+	"hacker/pkg/hacker"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 )

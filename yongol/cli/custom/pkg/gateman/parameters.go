@@ -3,7 +3,6 @@ package gateman
 import (
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -224,7 +223,7 @@ func boolField(object map[string]any, name string, fallback bool) (value, ok boo
 
 // check는 명세 위반, 계산 범위 밖의 수, 모호성, 미정의 query 순으로 먼저 해당하는 관측을 돌려준다.
 // captures의 값은 퍼센트 디코딩을 마친 것으로 본다.
-func (p *parameterSet) check(r *http.Request, captures map[string]string) contractIssue {
+func (p *parameterSet) check(r *request, captures map[string]string) contractIssue {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return contractQuery
@@ -244,11 +243,7 @@ func (p *parameterSet) check(r *http.Request, captures map[string]string) contra
 			values = query[item.name]
 		case "header":
 			issue = contractHeader
-			for name, found := range r.Header {
-				if strings.EqualFold(name, item.name) {
-					values = append(values, found...)
-				}
-			}
+			values = r.headerValues(item.name)
 		}
 
 		if len(values) == 0 {
@@ -303,6 +298,9 @@ func (p parameter) accepts(values []string) (valid, computable bool) {
 	}
 	if p.array {
 		return p.schema.Validate(converted) == nil, true
+	}
+	if len(converted) != 1 {
+		return false, true
 	}
 	return p.schema.Validate(converted[0]) == nil, true
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -56,6 +55,24 @@ var (
 )
 
 var openAPIVersion = regexp.MustCompile(`^3\.1\.[0-9]+$`)
+
+// request는 명세와 대조할 요청이다. 본문은 따로 받는다.
+type request struct {
+	Method string
+	URL    *url.URL
+	Header map[string][]string
+}
+
+// headerValues는 이름의 대소문자를 가리지 않고 헤더 값을 모은다.
+func (r *request) headerValues(name string) []string {
+	var values []string
+	for key, found := range r.Header {
+		if strings.EqualFold(key, name) {
+			values = append(values, found...)
+		}
+	}
+	return values
+}
 
 // contract는 컴파일이 끝난 OpenAPI 3.1 명세다. 이후 바뀌지 않는다.
 type contract struct {
@@ -114,8 +131,8 @@ func compileContract(spec []byte) (*contract, error) {
 	return c, nil
 }
 
-// inspect는 요청을 명세와 대조한다. 본문은 body로만 받고 r.Body는 읽지 않는다.
-func (c *contract) inspect(r *http.Request, body []byte) contractIssue {
+// inspect는 요청을 명세와 대조한다. 본문은 body로만 받는다.
+func (c *contract) inspect(r *request, body []byte) contractIssue {
 	if c == nil || r == nil || r.URL == nil {
 		return contractUnsupported
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math/big"
 	"mime"
-	"net/http"
 	"strings"
 	"unicode/utf8"
 
@@ -109,7 +108,7 @@ func bodyCharset(params map[string]string) bool {
 	return !exists || strings.EqualFold(charset, "utf-8")
 }
 
-func (b *bodyContract) check(r *http.Request, body []byte) contractIssue {
+func (b *bodyContract) check(r *request, body []byte) contractIssue {
 	if len(body) == 0 {
 		if b.required {
 			return contractBody
@@ -119,12 +118,12 @@ func (b *bodyContract) check(r *http.Request, body []byte) contractIssue {
 	if b.media == nil {
 		return contractExtra
 	}
-	schema, issue := b.match(r.Header.Values("Content-Type"))
+	schema, issue := b.match(r.headerValues("Content-Type"))
 	if issue != contractOK {
 		return issue
 	}
 	// 압축된 본문은 풀지 않으므로 JSON 위반으로 단정하지 않는다.
-	for _, encoding := range r.Header.Values("Content-Encoding") {
+	for _, encoding := range r.headerValues("Content-Encoding") {
 		if !strings.EqualFold(strings.TrimSpace(encoding), "identity") {
 			return contractUnsupported
 		}

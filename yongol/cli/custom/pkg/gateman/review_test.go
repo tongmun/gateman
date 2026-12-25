@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"gateman/pkg/hacker"
+	"hacker/pkg/hacker"
 )
 
 type reviewClock struct{ now time.Time }

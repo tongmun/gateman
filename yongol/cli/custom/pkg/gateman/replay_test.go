@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"gateman/pkg/hacker"
+	"hacker/pkg/hacker"
 )
 
 // TestReplayComparison은 같은 합성 요청을 세 방식으로 재생해 결과를 기록한다.

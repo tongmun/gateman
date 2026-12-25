@@ -128,8 +128,13 @@ func mustContract(t *testing.T) *contract {
 	return c
 }
 
+// asRequest는 시험용 HTTP 요청을 판정용 자료로 옮긴다. 헤더는 원본과 공유한다.
+func asRequest(r *http.Request) *request {
+	return &request{Method: r.Method, URL: r.URL, Header: r.Header}
+}
+
 // contractRequest는 네트워크 없이 요청을 만든다. 조회에는 필수 헤더, 본문에는 JSON 형식을 붙인다.
-func contractRequest(method, target, body string) *http.Request {
+func contractRequest(method, target, body string) *request {
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
 	if method == http.MethodGet {
 		r.Header.Set("X-Trace", "ab12")
@@ -137,22 +142,23 @@ func contractRequest(method, target, body string) *http.Request {
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
-	return r
+	return asRequest(r)
 }
 
 func TestContractInspect(t *testing.T) {
 	c := mustContract(t)
-	header := func(name string, values ...string) func(*http.Request) {
-		return func(r *http.Request) {
-			r.Header.Del(name)
+	header := func(name string, values ...string) func(*request) {
+		return func(r *request) {
+			h := http.Header(r.Header)
+			h.Del(name)
 			for _, v := range values {
-				r.Header.Add(name, v)
+				h.Add(name, v)
 			}
 		}
 	}
 	cases := []struct {
 		name, method, target, body string
-		change                     func(*http.Request)
+		change                     func(*request)
 		want                       contractIssue
 	}{
 		{"정상 조회", "GET", validTarget, "", nil, contractOK},

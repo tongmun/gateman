@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"gateman/pkg/hacker"
+	"hacker/pkg/hacker"
 )
 
 var (

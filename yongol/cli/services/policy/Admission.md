@@ -40,7 +40,7 @@
 
 숫자 지수의 절댓값이 1,000 이상이면 계산 비용을 제한하기 위해 미지원으로 분류한다. 모호하거나 미지원인 입력은 검사하지 못한 부분이 있다. 실제 차단을 켜기 전에 중복 입력과 압축 본문을 업무 처리기가 어떻게 해석할지 확인하고 처리 방침을 정해야 한다.
 
-합성 시험은 `yongol/cli/custom`에서 `(ulimit -v 8000000; timeout 60 go test -race -v ./pkg/gateman -run 'TestContract|TestTongmun')`으로 실행한다. 같은 상위 폴더에 통문 저장소가 없으면 실제 명세를 읽는 시험만 건너뛴다. 요청을 서버로 전송하지 않는다.
+용골 생성 후 합성 시험은 `artifacts/backend`에서 `(ulimit -v 8000000; timeout 60 go test -race -v ./pkg/gateman -run 'TestContract|TestTongmun')`으로 실행한다. 같은 상위 폴더에 통문 저장소가 없으면 실제 명세를 읽는 시험만 건너뛴다. 요청을 서버로 전송하지 않는다.
 
 ## tangdown:주제
 
