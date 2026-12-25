@@ -47,7 +47,7 @@ func (t *ipTrust) direct(r *http.Request) (netip.Addr, bool) {
 	return peer.Addr().Unmap(), true
 }
 
-// 검증 Job의 공개 인증서만 읽는다. 클라이언트 개인 키는 GateMan에 두지 않는다.
+// 검증 Job과 전용 릴레이는 서로 다른 디렉터리에서 공개 인증서만 읽는다.
 func privateTrust(dir string) (*ipTrust, *x509.Certificate, error) {
 	ca, err := os.ReadFile(filepath.Join(dir, "verify-ca.crt"))
 	if err != nil {
@@ -77,12 +77,12 @@ func privateTrust(dir string) (*ipTrust, *x509.Certificate, error) {
 }
 
 // 초기 준비와 이후 프로브에 같은 검사를 쓴다. 원본에는 TLS 연결만 열고 업무 요청을 만들지 않는다.
-func openPrivateGuard(ctx context.Context, dir string, server *x509.Certificate, roots *x509.CertPool) (*ipGuard, error) {
+func openPrivateGuard(ctx context.Context, dir string, server *x509.Certificate, roots *x509.CertPool, site string) (*ipGuard, error) {
 	trust, client, err := privateTrust(dir)
 	if err != nil {
 		return nil, err
 	}
-	store, err := openIPStore(ctx, privateService)
+	store, err := openIPStore(ctx, site)
 	if err != nil {
 		return nil, errIPGuardOpen
 	}
@@ -107,13 +107,26 @@ func openPrivateGuard(ctx context.Context, dir string, server *x509.Certificate,
 }
 
 func privateGuard(store *ipStore, trust *ipTrust) *ipGuard {
+	viewer := trust.direct
+	if store.site != privateService {
+		viewer = trust.relayViewer
+	}
 	return &ipGuard{
-		harden: trust.secure, viewer: trust.direct, isBlocked: store.blocked, violation: ipViolation, violate: store.violate,
+		harden: trust.secure, viewer: viewer, isBlocked: store.blocked, violation: ipViolation, violate: store.violate,
 		audit: store.privateAudit, closeStore: store.close,
 		syncReady: func() bool { return true }, checkStore: store.privateReady,
 		syncRun: func(ctx context.Context) { <-ctx.Done() }, syncWake: func() {},
 		syncTotals: func() (uint64, uint64, uint64, uint64) { return 0, 0, 0, 0 },
 	}
+}
+
+// 공인 접속자 주소는 지정한 mTLS 릴레이가 루프백에서 보낸 요청만 인정한다.
+func (t *ipTrust) relayViewer(r *http.Request) (netip.Addr, bool) {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !peer.Addr().IsLoopback() {
+		return netip.Addr{}, false
+	}
+	return t.viewer(r)
 }
 
 // 프로브는 삽입 권한과 테이블을 실제로 검사하되 가짜 감사 사건을 남기지 않는다.

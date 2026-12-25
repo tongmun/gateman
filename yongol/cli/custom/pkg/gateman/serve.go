@@ -34,6 +34,7 @@ const (
 
 	serveModeTongmun = "tongmun"
 	serveModeWebsite = "website"
+	serveModeRemote  = "remote"
 
 	serveTongmunHost     = "jw.tongmun.com"
 	serveTongmunUpstream = "https://tongmun-https.tongmun.svc:8444"
@@ -73,8 +74,10 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 		return err
 	}
 	var guard *ipGuard
-	if e.private {
-		guard, err = openPrivateGuard(run, serveTLSDir, e.cert.Leaf, e.roots)
+	if e.remote {
+		guard, err = openPrivateGuard(run, serveConfigDir, e.cert.Leaf, e.roots, e.site)
+	} else if e.private {
+		guard, err = openPrivateGuard(run, serveTLSDir, e.cert.Leaf, e.roots, privateService)
 	} else {
 		guard, err = openIPGuard(run, serveConfigDir, serveTLSDir, e.site)
 	}
@@ -86,7 +89,7 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 		return err
 	}
 	e.observer.guard = guard
-	if e.private || e.relay != "" {
+	if e.guarded() {
 		e.observer.registration, err = loadRegistration(e.observer.contract, "/run/gateman/trman")
 		if err != nil {
 			return err
@@ -115,7 +118,7 @@ func parseServeConfig(data []byte) (serveConfig, error) {
 		}
 	}
 	want := c.mode
-	if want == serveModePrivate {
+	if want == serveModePrivate || want == serveModeRemote {
 		want = serveModeTongmun
 	}
 	if c.policy != want || !c.allowed() {
@@ -128,6 +131,8 @@ func (c serveConfig) allowed() bool {
 	switch c.mode {
 	case serveModeTongmun, serveModePrivate:
 		return c.host == serveTongmunHost && c.upstream == serveTongmunUpstream
+	case serveModeRemote:
+		return serveExternal(c.host) && !strings.HasSuffix(c.host, ".invalid") && c.upstream == serveTongmunUpstream
 	case serveModeWebsite:
 		return c.host != serveTongmunHost && serveExternal(c.host) && serveWebsite(c.upstream)
 	}
@@ -156,6 +161,7 @@ func serveWebsite(upstream string) bool {
 // servedEntry는 검증을 마쳐 리스너만 열면 되는 진입점이다.
 type servedEntry struct {
 	private  bool
+	remote   bool
 	roots    *x509.CertPool
 	cert     tls.Certificate
 	handler  http.Handler
@@ -163,6 +169,8 @@ type servedEntry struct {
 	relay    string         // 비어 있으면 원문 전달 리스너를 열지 않는다.
 	site     string         // 검증한 설정의 host. IP 방어의 사이트 구분에 쓴다.
 }
+
+func (e *servedEntry) guarded() bool { return e.private || e.remote || e.relay != "" }
 
 // loadServe는 설정, 정책, 인증서를 모두 검증한다. 리스너는 열지 않는다.
 func loadServe(configDir, tlsDir string) (*servedEntry, error) {
@@ -183,7 +191,7 @@ func loadServe(configDir, tlsDir string) (*servedEntry, error) {
 		return nil, err // 명세 내용이 없는 고정 오류다.
 	}
 	serverName := config.host
-	if config.mode == serveModePrivate {
+	if config.mode == serveModePrivate || config.mode == serveModeRemote {
 		serverName = privateService
 	}
 	cert, roots, err := loadServeTLS(tlsDir, serverName)
@@ -195,7 +203,7 @@ func loadServe(configDir, tlsDir string) (*servedEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &servedEntry{private: config.mode == serveModePrivate, roots: roots, cert: cert, handler: handler, observer: observer, site: config.host}
+	e := &servedEntry{private: config.mode == serveModePrivate, remote: config.mode == serveModeRemote, roots: roots, cert: cert, handler: handler, observer: observer, site: config.host}
 	if config.mode == serveModeTongmun {
 		e.relay = serveTongmunRelay
 	}
@@ -229,7 +237,7 @@ func serveProxy(c serveConfig, roots *x509.CertPool, e *entryObserver) (http.Han
 	if err != nil {
 		return nil, errServeConfig
 	}
-	tongmun, refuse, observe := c.mode == serveModeTongmun || c.mode == serveModePrivate, proxyRefusal, e.observe
+	tongmun, refuse, observe := c.mode == serveModeTongmun || c.mode == serveModePrivate || c.mode == serveModeRemote, proxyRefusal, e.observe
 	if tongmun {
 		// serveInspect가 명세 집행까지 통과시킨 요청만 observe에 닿는다.
 		refuse, observe = tongmunRefusal, e.observeEnforced
@@ -299,7 +307,7 @@ func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.
 		guard = e.observer.guard
 	}
 	var ready func(context.Context) bool
-	if guard != nil && (e.relay != "" || e.private) {
+	if guard != nil && e.guarded() {
 		ready = guard.ready
 	}
 	return e.runGuarded(ctx, listen, guard, ready)
@@ -327,7 +335,12 @@ func (e *servedEntry) runGuarded(ctx context.Context, listen func(address string
 	}
 	// entries는 외부 리스너를 모두 열고, 아직 시작하지 않은 중계 작업을 돌려준다.
 	entries := func() ([]func() error, error) {
-		https, err := open(serveHTTPSAddress)
+		address := serveHTTPSAddress
+		if e.remote {
+			// SSH 릴레이는 kubectl port-forward로 파드의 루프백에만 연결한다.
+			address = "127.0.0.1:8444"
+		}
+		https, err := open(address)
 		if err != nil {
 			return nil, err
 		}

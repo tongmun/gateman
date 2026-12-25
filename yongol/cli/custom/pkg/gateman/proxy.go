@@ -35,7 +35,7 @@ var proxyTrusted = regexp.MustCompile(`^(` +
 
 // proxyCredential은 관측에서 뺄 헤더와 쿼리 이름이다. Referer는 다른 주소의 쿼리를 담을 수 있어 함께 뺀다.
 // WebSocket 하위 프로토콜 이름에 인증정보를 싣는 브라우저 앱도 있어 이것도 뺀다.
-var proxyCredential = regexp.MustCompile(`authorization|cookie|token|secret|passw|pwd|credential|signature|session|` +
+var proxyCredential = regexp.MustCompile(`authorization|cookie|token|secret|passw|pwd|credential|signature|session|^tongctl-setup$|` +
 	`jwt|assertion|verifier|access-?key|key$|^(x-)?(auth|code|sig|sid|otp|pin)$|^referer$|^sec-websocket-protocol$`)
 
 // tongmunSocket은 브라우저 알림 경로다. 서비스 이름은 통문 broker의 serviceName 규칙과 같다.

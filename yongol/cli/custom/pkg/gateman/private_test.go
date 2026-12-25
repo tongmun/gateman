@@ -103,3 +103,55 @@ func TestPrivateGuard(t *testing.T) {
 	}
 	call("/documents/summary", false, http.StatusServiceUnavailable)
 }
+
+func TestRemoteGate(t *testing.T) {
+	const entry = `{"mode":"remote","host":"portal.example.org","upstream":"https://tongmun-https.tongmun.svc:8444","policy":"tongmun"}`
+	for _, bad := range []string{
+		strings.Replace(entry, "portal.example.org", "pod.tongmun.svc", 1),
+		strings.Replace(entry, "portal.example.org", "portal.invalid", 1),
+		strings.Replace(entry, "portal.example.org", "localhost", 1),
+		strings.Replace(entry, "8444", "8443", 1),
+		strings.Replace(entry, "policy\":\"tongmun", "policy\":\"website", 1),
+	} {
+		if _, err := parseServeConfig([]byte(bad)); err == nil {
+			t.Fatal("잘못된 릴레이 진입점 수락")
+		}
+	}
+	dir := t.TempDir()
+	cert, key := serveTestPair(t, privateService, x509.ExtKeyUsageServerAuth, time.Hour)
+	trust, ca, state := ipTrustTestEvidence(t)
+	for name, data := range map[string]string{
+		"entry.json": entry, "tongmun.yaml": contractSpec,
+		"tls.crt": cert, "tls.key": key, "ca.crt": string(ca.pem),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal("합성 설정 작성 실패")
+		}
+	}
+	e, err := loadServe(dir, dir)
+	if err != nil || !e.remote || e.private || e.relay != "" || e.requireGuard(nil) == nil {
+		t.Fatal("릴레이 전용 진입점 검증 실패")
+	}
+	request := ipTrustTestRequest(state, ipTrustTestV4)
+	request.RemoteAddr = "127.0.0.1:12345"
+	if _, ok := trust.relayViewer(request); !ok {
+		t.Fatal("전용 릴레이 연결 거절")
+	}
+	request.Header.Set("Tongctl-Setup", strings.Repeat("a", 64))
+	if proxyMeta(request).Header.Get("Tongctl-Setup") != "" {
+		t.Fatal("인증 증거가 관측에 포함됨")
+	}
+	for _, modify := range []func(*http.Request){
+		func(r *http.Request) { r.RemoteAddr = "10.0.0.1:8444" },
+		func(r *http.Request) { r.TLS = nil },
+		func(r *http.Request) { r.Header.Del(ipTrustTestHeader) },
+		func(r *http.Request) { r.Header.Add(ipTrustTestHeader, ipTrustTestV4) },
+		func(r *http.Request) { r.Header.Set(ipTrustTestHeader, "192.168.1.1") },
+	} {
+		r := request.Clone(t.Context())
+		modify(r)
+		if _, ok := trust.relayViewer(r); ok {
+			t.Fatal("검증하지 못한 릴레이 요청 수락")
+		}
+	}
+}
