@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateman
-          image: gateman:0.1.0
+          image: gateman:0.0.1
           args:
             - serve
           ports:

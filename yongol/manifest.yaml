@@ -2,7 +2,7 @@ apiVersion: yongol/v1
 kind: Project
 metadata:
   name: gateman
-  version: "0.1.0"
+  version: "0.0.1"
   description: 외부 진입점의 요청 전달과 합성 통문 요청 한 건의 검증
 roles: []
 backend:

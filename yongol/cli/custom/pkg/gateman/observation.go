@@ -17,9 +17,10 @@ import (
 // entryObserver는 진입점 하나에서 넘긴 요청의 계약 진단을 센다. 횟수만 남기고 요청 내용은 보관하지 않는다.
 // 인증·권한은 보지 않는다. observe는 본문도 보지 않으므로 그 contractOK는 요청 전체가 계약에 맞는다는 뜻이 아니다.
 type entryObserver struct {
-	contract *contract // nil이면 계약 없는 서비스
-	anomaly  rule
-	guard    *ipGuard // 요청을 받기 전에만 정한다. nil이면 IP 방어를 하지 않는다.
+	contract     *contract // nil이면 계약 없는 서비스
+	registration *webRegistration
+	anomaly      rule
+	guard        *ipGuard // 요청을 받기 전에만 정한다. nil이면 IP 방어를 하지 않는다.
 
 	mu        sync.Mutex
 	observed  uint64 // 진단에 실패한 요청까지 포함한 관찰 수

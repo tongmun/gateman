@@ -11,11 +11,30 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/wafv2"
 	"github.com/aws/aws-sdk-go-v2/service/wafv2/types"
 )
+
+func TestIPWAFSessionRenewal(t *testing.T) {
+	file := wafSession(filepath.Join(t.TempDir(), "session"))
+	for _, test := range []struct {
+		token string
+		valid bool
+		ttl   time.Duration
+	}{{"first", true, time.Hour}, {"second", true, time.Hour}, {"expired", false, -time.Second}, {"", false, time.Hour}} {
+		data, err := json.Marshal(map[string]any{"Version": 1, "AccessKeyId": "synthetic", "SecretAccessKey": "synthetic", "SessionToken": test.token, "Expiration": time.Now().Add(test.ttl)})
+		if err != nil || os.WriteFile(string(file), data, 0600) != nil {
+			t.Fatal("fixture")
+		}
+		c, err := file.Retrieve(t.Context())
+		if (err == nil) != test.valid || test.valid && (!c.CanExpire || c.SessionToken != test.token) {
+			t.Fatal("unexpected STS result")
+		}
+	}
+}
 
 // 시험 실패 문구에는 주소, 세트 식별자, 원래 오류를 넣지 않는다.
 

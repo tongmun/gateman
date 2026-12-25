@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"gateman/internal/tangdown/cli/services/policy"
 )
@@ -28,7 +29,7 @@ func (e *entryObserver) enforceContract(r *http.Request, file bool) (status int)
 	if e.contract == nil {
 		return http.StatusServiceUnavailable
 	}
-	issue := enforcedIssue(e.contract, r, body, file)
+	issue := enforcedIssue(e.registration.active(e.contract, time.Now()), r, body, file)
 	allowed, err := ipPolicyHolds(policy.CheckingContractAllowed, map[string]any{"contractOK": issue == contractOK})
 	switch {
 	case err != nil, allowed != (issue == contractOK):

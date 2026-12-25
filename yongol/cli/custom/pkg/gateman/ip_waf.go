@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"time"
 
@@ -51,7 +53,24 @@ type ipWAF struct {
 	v4, v6 ipSetRef
 }
 
-// newIPWAF는 기본 자격 체인을 쓰는 클라이언트를 만든다. WAF API는 호출하지 않는다.
+// projected Secret의 원자적 교체를 매 요청에 반영한다. 읽기 오류나 만료 시 다른 신원으로 전환하지 않는다.
+type wafSession string
+
+func (file wafSession) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	var v struct {
+		Version                                    int
+		AccessKeyId, SecretAccessKey, SessionToken string
+		Expiration                                 time.Time
+	}
+	raw, err := os.ReadFile(string(file))
+	if err != nil || ctx.Err() != nil || len(raw) > 65536 || json.Unmarshal(raw, &v) != nil || v.Version != 1 ||
+		v.AccessKeyId == "" || v.SecretAccessKey == "" || v.SessionToken == "" || !time.Now().Before(v.Expiration) {
+		return aws.Credentials{}, errIPWAFConfig
+	}
+	return aws.Credentials{AccessKeyID: v.AccessKeyId, SecretAccessKey: v.SecretAccessKey, SessionToken: v.SessionToken, CanExpire: true, Expires: v.Expiration, Source: "projected STS"}, nil
+}
+
+// newIPWAF는 전용 세션 마운트가 없을 때 기존 자격 체인을 유지한다.
 // 환경 변수나 공유 설정으로 엔드포인트를 바꿔 두었으면 무시하지 않고 거절한다.
 func newIPWAF(ctx context.Context, v4, v6 ipSetRef) (*ipWAF, error) {
 	if v4.Name == "" || v4.ID == "" || v6.Name == "" || v6.ID == "" || v4.Name == v6.Name || v4.ID == v6.ID {
@@ -65,6 +84,12 @@ func newIPWAF(ctx context.Context, v4, v6 ipSetRef) (*ipWAF, error) {
 		config.WithLogger(logging.Nop{}),
 	)
 	if err != nil || ipWAFCustomEndpoint(ctx, cfg) {
+		return nil, errIPWAFConfig
+	}
+	const dir = "/run/gateman/waf-session"
+	if _, err := os.Lstat(dir); err == nil {
+		cfg.Credentials = wafSession(dir + "/session")
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, errIPWAFConfig
 	}
 	client := wafv2.NewFromConfig(cfg, func(o *wafv2.Options) {

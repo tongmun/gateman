@@ -86,6 +86,12 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 		return err
 	}
 	e.observer.guard = guard
+	if e.private || e.relay != "" {
+		e.observer.registration, err = loadRegistration(e.observer.contract, "/run/gateman/trman")
+		if err != nil {
+			return err
+		}
+	}
 	return e.run(run, func(address string) (net.Listener, error) { return net.Listen("tcp", address) })
 }
 
@@ -401,6 +407,9 @@ func (e *servedEntry) runGuarded(ctx context.Context, listen func(address string
 		start(task)
 	}
 	state.opened.Store(len(tasks) != 0)
+	if len(tasks) != 0 && e.observer != nil && e.observer.registration != nil {
+		start(func() error { return e.observer.registration.watch(ctx, state) })
+	}
 	for range running {
 		if err := <-results; first == nil {
 			first = err

@@ -22,3 +22,12 @@
 | `gateman-tongmun-db` | 전용 `database`, `username`, `pgpass`, DB 서버 CA `ca.crt`. `postgres.postgres.svc`에 대해 TLS verify-full이 성립하고 [전용 장부](../gateman-ip.sql)가 준비되어야 한다. 기존 DB의 TLS 구성과 인증서는 변경하지 않는다. |
 | `gateman-tongmun-sync` | `tm-sync` 전용 개인 키 `key`와 별도 검증한 `tm-bastion` 별칭의 `known_hosts`. SSH 컨테이너만 읽는다. [바스티온](../../bastion/)의 수신 소켓과 연결하며 액세스 토큰·DB 정보·서비스 인증서는 SSH 컨테이너에 주지 않는다. |
 | 네트워크·준비 검사 | CNI의 NetworkPolicy 집행과 [원본 격리](../boundary/)가 필요하다. `/readyz`는 kubelet 전용 8081이고 Service와 터널에 노출하지 않는다. 실제 인증서 검증·장부·목록 동기화·WAF 대조가 확인되어야 웹 경로를 승인한다. |
+
+## 선택 연동 · TRMan과 CertMan
+
+통문용 GateMan 컨테이너에만 `/run/gateman/trman`을 읽기 전용 projected 볼륨으로 연결한다. 기본 매니페스트는 연동을 켜지 않는다.
+
+- 승인된 버전별 ConfigMap에는 CertMan의 `openapi.yaml`, `authz.json` 원본과 `approved.json`을 넣는다. 승인 JSON에는 `version`과 `digest`(sha256 접두어를 포함한 이미지 지문)를 지정한다. 파일 변경 시 새 배포가 필요하다.
+- Secret `gateman-trman-db`에는 `ca.crt`와 `pgpass`를 둔다. postgres.postgres.svc의 tongmun DB에 `trman_web_gateman`으로 접속하며 TLS verify-full을 강제한다. TRMan의 web_desired 조회와 본인 web_receipts 조회·등록·갱신만 허용한다.
+- 등록 관리 화면, 카탈로그, 명령 목록, 상태 조회 네 경로만 GET으로 추가한다. 상태 조회에는 service가 필요하다. 변경 요청은 허용하지 않는다. 기존 통문 정책에는 추가할 경로를 중복 기재하지 않는다.
+- 준비된 GateMan이 10초 간격으로 승인본을 대조한다. 일치하면 CertMan 화면·명령 목록·상태 조회 세 GET만 활성화한다. 등록이 사라지면 다음 조회 때 닫고, 조회 장애 시 마지막 임대가 끝나면 닫는다. 임대는 최대 30초이며 TRMan의 등록 만료를 넘지 않는다. 인증과 사용자별 인가는 통문과 RoleMan이 담당한다.
