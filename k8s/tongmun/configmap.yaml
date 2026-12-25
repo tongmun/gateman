@@ -10,7 +10,7 @@ data:
   entry.json: |
     {
       "mode": "tongmun",
-      "host": "tm.parkjunwoo.com",
+      "host": "jw.tongmun.com",
       "upstream": "https://tongmun-https.tongmun.svc:8444",
       "policy": "tongmun"
     }

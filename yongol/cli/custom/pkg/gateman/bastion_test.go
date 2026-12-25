@@ -89,7 +89,7 @@ func TestBastionList(t *testing.T) {
 	if block, ready := l.blocked(ip, now); !block || !ready {
 		t.Fatal("bad update lost snapshot")
 	}
-	if bastionSend(t, l, "{\"revision\":10,\"site\":\"tm.parkjunwoo.com\",\"entries\":[]}\n") == "" {
+	if bastionSend(t, l, "{\"revision\":10,\"site\":\"jw.tongmun.com\",\"entries\":[]}\n") == "" {
 		t.Fatal("release failed")
 	}
 	if block, ready := l.blocked(ip, now); block || !ready {

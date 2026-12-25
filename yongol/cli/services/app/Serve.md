@@ -11,7 +11,7 @@
 
 모드별 대상은 다음과 같다.
 
-- `tongmun`: `host` 는 `tm.parkjunwoo.com`, `upstream` 은 `https://tongmun-https.tongmun.svc:8444` 로 고정한다.
+- `tongmun`: `host` 는 `jw.tongmun.com`, `upstream` 은 `https://tongmun-https.tongmun.svc:8444` 로 고정한다.
 - `website`: 관리자가 정한 서비스로 전달한다. 합성 예제의 `host` 는 `site.example.invalid`, `upstream` 은 `https://site.site.svc:8443` 이다.
 
 두 모드 모두 `:8444` 에서 외부 HTTPS를 받는다. `tongmun` 은 별도로 `:8443` 에서 받은 상호 TLS 연결을 종료하지 않고 암호화된 원문 그대로 `tongmun.tongmun.svc:8443` 에 넘긴다.

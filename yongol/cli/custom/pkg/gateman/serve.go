@@ -35,7 +35,7 @@ const (
 	serveModeTongmun = "tongmun"
 	serveModeWebsite = "website"
 
-	serveTongmunHost     = "tm.parkjunwoo.com"
+	serveTongmunHost     = "jw.tongmun.com"
 	serveTongmunUpstream = "https://tongmun-https.tongmun.svc:8444"
 	serveTongmunRelay    = "tongmun.tongmun.svc:8443"
 )

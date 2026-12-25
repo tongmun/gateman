@@ -24,7 +24,7 @@ import (
 const (
 	serveTestHost    = "site.example.invalid"
 	serveTestWebsite = `{"mode":"website","host":"site.example.invalid","upstream":"https://site.site.svc:8443","policy":"website"}`
-	serveTestTongmun = `{"mode":"tongmun","host":"tm.parkjunwoo.com","upstream":"https://tongmun-https.tongmun.svc:8444","policy":"tongmun"}`
+	serveTestTongmun = `{"mode":"tongmun","host":"jw.tongmun.com","upstream":"https://tongmun-https.tongmun.svc:8444","policy":"tongmun"}`
 )
 
 func TestParseServeConfig(t *testing.T) {
