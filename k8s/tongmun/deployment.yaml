@@ -7,7 +7,8 @@ metadata:
     app.kubernetes.io/name: gateman
     app.kubernetes.io/instance: tongmun
 spec:
-  replicas: 1
+  # 기본 구성으로는 기동하지 않는다. 승인 입력으로 렌더링한 전용 오버레이만 사용한다.
+  replicas: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: gateman
@@ -18,7 +19,9 @@ spec:
         app.kubernetes.io/name: gateman
         app.kubernetes.io/instance: tongmun
     spec:
+      serviceAccountName: gateman-tongmun
       automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -28,8 +31,38 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateman
-          image: gateman:0.1.0
+          image: unconfigured.invalid/gateman
           args: ["serve"]
+          env:
+            - name: PGHOST
+              value: postgres.postgres.svc
+            - name: PGPORT
+              value: "5432"
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: gateman-tongmun-db
+                  key: database
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: gateman-tongmun-db
+                  key: username
+            - name: PGPASSFILE
+              value: /run/gateman/db/pgpass
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /run/gateman/db/ca.crt
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            - name: AWS_WEB_IDENTITY_TOKEN_FILE
+              value: /run/gateman/identity/token
+            - name: AWS_ROLE_ARN
+              valueFrom:
+                configMapKeyRef:
+                  name: gateman-tongmun-approved
+                  key: roleArn
           ports:
             - name: https
               containerPort: 8444
@@ -37,16 +70,21 @@ spec:
             - name: wss
               containerPort: 8443
               protocol: TCP
-          # 시작할 때 원문 전달 포트를, 그 뒤에는 HTTPS 포트를 확인한다.
+          # 게이트 내부에서만 확인한다. Service·터널에 이 포트를 싣지 않는다.
           startupProbe:
-            tcpSocket:
-              port: wss
-            periodSeconds: 2
-            failureThreshold: 30
+            httpGet:
+              path: /readyz
+              port: 8081
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 24
           readinessProbe:
-            tcpSocket:
-              port: https
-            periodSeconds: 10
+            httpGet:
+              path: /readyz
+              port: 8081
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 1
           livenessProbe:
             tcpSocket:
               port: https
@@ -64,13 +102,105 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
+            - name: sync
+              mountPath: /run/gateman/sync
+              readOnly: true
+            - name: database
+              mountPath: /run/gateman/db
+              readOnly: true
+            - name: identity
+              mountPath: /run/gateman/identity
+              readOnly: true
             - name: config
               mountPath: /etc/gateman
               readOnly: true
             - name: tls
               mountPath: /run/gateman/tls
               readOnly: true
+        # 단일 Unix 전달만 연다. 키와 호스트 목록은 이 컨테이너만 받는다.
+        - name: sync
+          image: unconfigured.invalid/ssh
+          command: ["/usr/bin/ssh"]
+          args:
+            - "-F"
+            - none
+            - "-NT"
+            - "-oBatchMode=yes"
+            - "-oIdentityAgent=none"
+            - "-oIdentitiesOnly=yes"
+            - "-oPreferredAuthentications=publickey"
+            - "-oIdentityFile=/run/ssh/key"
+            - "-oUserKnownHostsFile=/run/ssh/known_hosts"
+            - "-oGlobalKnownHostsFile=/dev/null"
+            - "-oStrictHostKeyChecking=yes"
+            - "-oUpdateHostKeys=no"
+            - "-oHostKeyAlias=tm-bastion"
+            - "-oExitOnForwardFailure=yes"
+            - "-oConnectTimeout=10"
+            - "-oServerAliveInterval=15"
+            - "-oServerAliveCountMax=3"
+            - "-oStreamLocalBindUnlink=yes"
+            - "-oStreamLocalBindMask=0117"
+            - "-oLogLevel=QUIET"
+            - "-L"
+            - "/run/gateman/sync/bastion.sock:/sync/bastion.sock"
+            - "tm-sync@$(BASTION_ADDRESS)"
+          env:
+            - name: BASTION_ADDRESS
+              valueFrom:
+                configMapKeyRef:
+                  name: gateman-tongmun-approved
+                  key: bastionAddress
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          securityContext:
+            runAsUser: 65531
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: sync
+              mountPath: /run/gateman/sync
+            - name: ssh
+              mountPath: /run/ssh
+              readOnly: true
       volumes:
+        - name: sync
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: ssh
+          secret:
+            secretName: gateman-tongmun-sync
+            defaultMode: 0440
+            items:
+              - key: key
+                path: key
+              - key: known_hosts
+                path: known_hosts
+        - name: identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: sts.amazonaws.com
+                  expirationSeconds: 3600
+                  path: token
+        - name: database
+          secret:
+            secretName: gateman-tongmun-db
+            defaultMode: 0440
+            items:
+              - key: pgpass
+                path: pgpass
+              - key: ca.crt
+                path: ca.crt
         - name: config
           projected:
             sources:
@@ -84,6 +214,8 @@ spec:
                   items:
                     - key: tongmun.yaml
                       path: tongmun.yaml
+                    - key: ip.json
+                      path: ip.json
         - name: tls
           secret:
             secretName: gateman-tongmun-tls
@@ -95,3 +227,5 @@ spec:
                 path: tls.key
               - key: ca.crt
                 path: ca.crt
+              - key: bastion-ca.crt
+                path: bastion-ca.crt

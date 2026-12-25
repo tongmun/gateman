@@ -1,0 +1,78 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# site.env는 승인자가 준비한 비밀이 아닌 배포 입력이다. 입력이 없으면 빌드가 실패한다.
+resources:
+  - ../tongmun
+  - egress.yaml
+
+configMapGenerator:
+  - name: gateman-tongmun-approved
+    namespace: gateman
+    envs:
+      - site.env
+
+replicas:
+  - name: gateman-tongmun
+    count: 1
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: gateman-tongmun-approved
+      fieldPath: data.gatemanImage
+    targets:
+      - select:
+          kind: Deployment
+          name: gateman-tongmun
+        fieldPaths:
+          - spec.template.spec.containers.[name=gateman].image
+  - source:
+      kind: ConfigMap
+      name: gateman-tongmun-approved
+      fieldPath: data.sshImage
+    targets:
+      - select:
+          kind: Deployment
+          name: gateman-tongmun
+        fieldPaths:
+          - spec.template.spec.containers.[name=sync].image
+  - source:
+      kind: ConfigMap
+      name: gateman-tongmun-approved
+      fieldPath: data.bastionAddress
+    targets:
+      - select:
+          kind: NetworkPolicy
+          name: gateman-tongmun-approved
+        fieldPaths:
+          - spec.egress.0.to.0.ipBlock.cidr
+        options:
+          delimiter: /
+          index: 0
+  - source:
+      kind: ConfigMap
+      name: gateman-tongmun-approved
+      fieldPath: data.wafAddress
+    targets:
+      - select:
+          kind: NetworkPolicy
+          name: gateman-tongmun-approved
+        fieldPaths:
+          - spec.egress.1.to.0.ipBlock.cidr
+        options:
+          delimiter: /
+          index: 0
+  - source:
+      kind: ConfigMap
+      name: gateman-tongmun-approved
+      fieldPath: data.stsAddress
+    targets:
+      - select:
+          kind: NetworkPolicy
+          name: gateman-tongmun-approved
+        fieldPaths:
+          - spec.egress.1.to.1.ipBlock.cidr
+        options:
+          delimiter: /
+          index: 0

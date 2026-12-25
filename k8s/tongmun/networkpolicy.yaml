@@ -1,4 +1,4 @@
-# 터널 파드에서만 받고, DNS와 통문 파드로만 나간다.
+# 외부로 나가는 SSH와 WAF·STS 주소는 승인 오버레이에서만 연다.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -29,6 +29,16 @@ spec:
         - protocol: TCP
           port: 8443
   egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: postgres
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
     - to:
         - namespaceSelector:
             matchLabels:
