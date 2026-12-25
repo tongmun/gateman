@@ -2,6 +2,7 @@ package gateman
 
 import (
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -38,7 +39,7 @@ const (
 	actorPhone
 )
 
-// observation은 요청 한 건의 관측이다. 가명 숫자와 불리언만 담는다.
+// observation은 요청 한 건의 관측이다. 가명 숫자와 불리언, 고정된 계약 진단만 담는다.
 type observation struct {
 	event   uint64
 	ip      uint64 // 가명 IP. 0은 출발지 모름
@@ -68,6 +69,18 @@ type observation struct {
 	probe     bool
 	mismatch  bool
 	appeal    bool
+
+	contractIssue contractIssue // 영값은 계약 일치 또는 계약 검사 없음
+}
+
+// violated는 명세를 명확히 어겼는지 알린다. 미지원·모호·추가 입력은 관찰만 한다.
+func (i contractIssue) violated() bool {
+	switch i {
+	case contractRoute, contractMethod, contractPath, contractQuery,
+		contractHeader, contractBody, contractMedia:
+		return true
+	}
+	return false
 }
 
 // authenticated는 서비스와 접속 주체별 인증·인가·경로 조건을 모두 확인한다.
@@ -92,16 +105,18 @@ func (o observation) authenticated() bool {
 	return false
 }
 
-// verdict에서 allowed는 실제 집행 결과이고 admit, limit, review는 정책의 판정이다.
+// verdict에서 allowed는 실제 집행 결과이고 admit, limit, review, anomaly는 정책의 판정이다.
 type verdict struct {
 	allowed bool
 	admit   bool
 	limit   bool
 	review  bool
 	retry   bool
+	anomaly bool
 	queued  bool
-	until   time.Time // 집행 중인 IP 제한의 만료 시각
-	err     error     // 장부 오류 또는 errPolicy
+	issue   contractIssue // 관측한 계약 진단. 정책 판정이 실패해도 남긴다.
+	until   time.Time     // 집행 중인 IP 제한의 만료 시각
+	err     error         // 장부 오류 또는 errPolicy
 }
 
 // errPolicy는 정책 판정 실패를 알린다. 원래 오류의 내용은 담지 않는다.
@@ -110,14 +125,14 @@ var errPolicy = errors.New("정책 판정 실패")
 type rule func(tm.Context, tm.Backing) (float64, any)
 
 type rules struct {
-	admit, limit, review, retry rule
+	admit, limit, review, retry, anomaly rule
 }
 
 type judgment struct {
-	admit, limit, review, retry bool
+	admit, limit, review, retry, anomaly bool
 }
 
-// judge는 네 사안을 판정한다. 하나라도 panic하거나 error를 돌려주면 모든 판정을 버린다.
+// judge는 다섯 사안을 판정한다. 하나라도 panic하거나 error를 돌려주면 모든 판정을 버린다.
 func (r rules) judge(ctx tm.Context) (j judgment, err error) {
 	defer func() {
 		if recover() != nil {
@@ -132,6 +147,7 @@ func (r rules) judge(ctx tm.Context) (j judgment, err error) {
 		{r.limit, &j.limit},
 		{r.review, &j.review},
 		{r.retry, &j.retry},
+		{r.anomaly, &j.anomaly},
 	} {
 		score, detail := c.check(ctx, nil)
 		if _, failed := detail.(error); failed {
@@ -157,13 +173,24 @@ type gate struct {
 
 func newGate(l restrictions, q *queue, enforce bool) *gate {
 	g := &gate{ledger: l, queue: q, rules: rules{
-		admit:  policy.CheckingAdmit,
-		limit:  policy.CheckingLimit,
-		review: policy.CheckingReview,
-		retry:  policy.CheckingRetry,
+		admit:   policy.CheckingAdmit,
+		limit:   policy.CheckingLimit,
+		review:  policy.CheckingReview,
+		retry:   policy.CheckingRetry,
+		anomaly: policy.CheckingAnomaly,
 	}}
 	g.enforce.Store(enforce)
 	return g
+}
+
+// checkHTTP는 요청을 계약과 대조한 결과를 관측에 더해 판정한다.
+// 계약이 없으면 미지원으로 관찰한다. 컴파일 오류 진단은 호출자가 받는다.
+func (g *gate) checkHTTP(o observation, c *contract, r *http.Request, body []byte) verdict {
+	o.contractIssue = contractUnsupported
+	if c != nil {
+		o.contractIssue = c.inspect(r, body)
+	}
+	return g.check(o)
 }
 
 // check는 요청 한 건을 판정하고, 확정된 탐색을 장부에, 검토할 사건을 대기열에 넣는다.
@@ -173,7 +200,7 @@ func (g *gate) check(o observation) verdict {
 	who := subject{site: o.service.site(), id: o.ip}
 	identified := who.site != "" && who.id != 0
 
-	var v verdict
+	v := verdict{issue: o.contractIssue}
 	var active restriction
 	if identified {
 		active, v.err = g.ledger.current(who)
@@ -183,21 +210,25 @@ func (g *gate) check(o observation) verdict {
 	healthy := v.err == nil && o.policyValid && o.policy != 0 && o.clockValid
 	abnormal := o.over || o.repeated
 	unplanned := abnormal && !o.scheduled
-	safeRead := o.read && !o.high && clear && !o.probe && !unplanned
+	// 계약 위반은 해당 요청만 거절한다. threat와 reviewable에는 넣지 않아 IP 제한과 hacker 검토를 만들지 않는다.
+	violated := o.contractIssue.violated()
+	safeRead := o.read && !o.high && clear && !o.probe && !unplanned && !violated
 
 	ctx := tm.NewContext()
 	ctx.Set("request", map[string]any{
-		"auth":           auth,
-		"within":         o.within,
-		"clear":          clear,
-		"healthy":        healthy,
-		"probe":          o.probe,
-		"unplanned":      unplanned,
-		"threat":         o.probe || unplanned,
-		"unhealthyWrite": !healthy && (!o.read || o.high),
-		"unknownHigh":    !o.known && o.high,
-		"safeRead":       safeRead,
-		"reviewable":     !o.known || o.mismatch || (abnormal && o.scheduled),
+		"auth":              auth,
+		"within":            o.within,
+		"clear":             clear,
+		"healthy":           healthy,
+		"probe":             o.probe,
+		"unplanned":         unplanned,
+		"threat":            o.probe || unplanned,
+		"unhealthyWrite":    !healthy && (!o.read || o.high),
+		"unknownHigh":       !o.known && o.high,
+		"safeRead":          safeRead,
+		"reviewable":        !o.known || o.mismatch || (abnormal && o.scheduled),
+		"contractViolation": violated,
+		"contractAnomaly":   o.contractIssue != contractOK,
 	})
 	j, err := g.rules.judge(ctx)
 	if err != nil {
@@ -211,7 +242,7 @@ func (g *gate) check(o observation) verdict {
 		v.retry = auth && !v.allowed
 		return v
 	}
-	v.admit, v.limit, v.review = j.admit, j.limit, j.review
+	v.admit, v.limit, v.review, v.anomaly = j.admit, j.limit, j.review, j.anomaly
 
 	// IP 제한은 확정된 탐색에만 적용한다. 나머지 제한은 해당 요청 거절로 끝난다.
 	// 사건 번호 0은 무효이므로 장부에 남기지 않는다.

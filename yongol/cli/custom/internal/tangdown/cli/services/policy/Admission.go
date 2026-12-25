@@ -20,6 +20,19 @@ func CheckingAdmit(ctx tangine.Context, backing tangine.Backing) (float64, any) 
 	return v, results
 }
 
+// Tangdown case "Anomaly"
+func CheckingAnomaly(ctx tangine.Context, backing tangine.Backing) (float64, any) {
+	v, results, err := tangdownCaseVerdict(anomalyGraph, ctx)
+	if err != nil {
+		collect, _ := tangine.GoContext(ctx).Value(tangdownCaseErrorKey{}).(func(tangine.Context, string, error) bool)
+		if collect != nil && collect(ctx, "Anomaly", err) {
+			return -1, err
+		}
+		panic(err) // surfaced by the engine as this rule's Evaluate/Run error
+	}
+	return v, results
+}
+
 // Tangdown case "Limit"
 func CheckingLimit(ctx tangine.Context, backing tangine.Backing) (float64, any) {
 	v, results, err := tangdownCaseVerdict(limitGraph, ctx)
@@ -68,12 +81,14 @@ func newAdmitGraph() *tangine.Graph {
 	geungeoEopneunGowiheomEopeumMihwakin := g.Except(비교.NotEquals).With(tangine.InSpec{Name: "value", Value: tangine.CtxRef{Path: []string{"request", "unknownHigh"}}}).With(tangine.InSpec{Name: "target", Value: false})
 	tamsaekEopeumMihwakin := g.Except(비교.NotEquals).With(tangine.InSpec{Name: "value", Value: tangine.CtxRef{Path: []string{"request", "probe"}}}).With(tangine.InSpec{Name: "target", Value: false})
 	yejeongBakIsangEopeumMihwakin := g.Except(비교.NotEquals).With(tangine.InSpec{Name: "value", Value: tangine.CtxRef{Path: []string{"request", "unplanned"}}}).With(tangine.InSpec{Name: "target", Value: false})
+	gyeyakWibanEopeumMihwakin := g.Except(비교.NotEquals).With(tangine.InSpec{Name: "value", Value: tangine.CtxRef{Path: []string{"request", "contractViolation"}}}).With(tangine.InSpec{Name: "target", Value: false})
 	handoMihwakin.Attacks(injeungHwakin)
 	jehanEopeumMihwakin.Attacks(injeungHwakin)
 	jangaeJungSseugiEopeumMihwakin.Attacks(injeungHwakin)
 	geungeoEopneunGowiheomEopeumMihwakin.Attacks(injeungHwakin)
 	tamsaekEopeumMihwakin.Attacks(injeungHwakin)
 	yejeongBakIsangEopeumMihwakin.Attacks(injeungHwakin)
+	gyeyakWibanEopeumMihwakin.Attacks(injeungHwakin)
 
 	return g
 }
@@ -121,3 +136,13 @@ func newRetryGraph() *tangine.Graph {
 }
 
 var retryGraph = newRetryGraph()
+
+func newAnomalyGraph() *tangine.Graph {
+	g := tangine.NewGraph("Anomaly")
+	gyeyakIsangEopeumMihwakin := g.Rule(비교.NotEquals).With(tangine.InSpec{Name: "value", Value: tangine.CtxRef{Path: []string{"request", "contractAnomaly"}}}).With(tangine.InSpec{Name: "target", Value: false})
+
+	_ = gyeyakIsangEopeumMihwakin
+	return g
+}
+
+var anomalyGraph = newAnomalyGraph()
