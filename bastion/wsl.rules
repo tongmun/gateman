@@ -1,0 +1,5 @@
+# WSL의 통문 NodePort 직통만 차단한다. kube-proxy DNAT보다 먼저 검사한다.
+# 집 PC 자체의 루프백 통신과 다른 토문의 포트에는 개입하지 않는다.
+*raw
+-I PREROUTING 1 ! -i lo -p tcp -m addrtype --dst-type LOCAL -m multiport --dports 30843,30845 -j DROP
+COMMIT
