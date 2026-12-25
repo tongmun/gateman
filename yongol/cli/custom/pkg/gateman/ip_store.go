@@ -4,14 +4,17 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -25,6 +28,10 @@ const (
 	ipStoreConns   = 4
 	ipStoreConnect = 3 * time.Second
 	ipStoreWait    = 3 * time.Second // 연결과 잠금 대기를 포함한 작업 한 번의 기한
+
+	ipStoreBoot       = 12 * time.Second // 부팅할 때 첫 연결의 재시도를 모두 합친 기한
+	ipStoreRetryFirst = 250 * time.Millisecond
+	ipStoreRetryMost  = 2 * time.Second
 
 	ipStoreClock = `floor(extract(epoch FROM clock_timestamp()))::bigint`
 )
@@ -112,12 +119,16 @@ func newIPStore(ctx context.Context, site string, config *pgxpool.Config) (*ipSt
 	if site == "" || len(site) > 253 {
 		return nil, errIPStoreOpen
 	}
-	ctx, cancel := context.WithTimeout(ctx, ipStoreWait)
-	defer cancel()
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, errIPStoreOpen
 	}
+	if err := ipStorePing(ctx, pool.Ping); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, ipStoreWait)
+	defer cancel()
 	if _, err = pool.Exec(ctx, `SELECT ip, until, duration, revision, active FROM ip_blocks WHERE site = $1 LIMIT 0`, site); err == nil {
 		_, err = pool.Exec(ctx, `INSERT INTO ip_sites (site) VALUES ($1) ON CONFLICT (site) DO NOTHING`, site)
 	}
@@ -126,6 +137,54 @@ func newIPStore(ctx context.Context, site string, config *pgxpool.Config) (*ipSt
 		return nil, errIPStoreOpen
 	}
 	return &ipStore{pool: pool, site: site, limit: ipStoreActive, now: func(db int64) int64 { return db }}, nil
+}
+
+// ipStorePing은 부팅할 때의 첫 연결만 확인한다. 네트워크 일시 실패와 DB 기동 대기만 ipStoreBoot 안에서 다시 시도한다.
+func ipStorePing(ctx context.Context, ping func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, ipStoreBoot)
+	defer cancel()
+	for delay := ipStoreRetryFirst; ; delay = min(delay*2, ipStoreRetryMost) {
+		err := ping(ctx)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil || !ipStoreTransient(err) {
+			return errIPStoreOpen
+		}
+		select {
+		case <-ctx.Done():
+			return errIPStoreOpen
+		case <-time.After(delay):
+		}
+	}
+}
+
+// ipStoreTransient는 기다리면 풀릴 수 있는 네트워크 오류와 DB 기동 대기만 참이다. 모르는 오류는 거짓이다.
+// 여러 주소의 오류가 묶여 있으면 모두 일시 실패여야 한다. 하나라도 TLS나 인증 오류면 다시 시도하지 않는다.
+func ipStoreTransient(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *pgconn.PgError:
+		return e.Code == "57P03" // PostgreSQL이 기동 중이라 아직 연결을 받을 수 없다.
+	case *net.DNSError: // 없는 이름은 설정 오류로 본다.
+		return !e.IsNotFound && (e.IsTimeout || e.IsTemporary)
+	case interface{ Unwrap() []error }:
+		all := e.Unwrap()
+		return len(all) > 0 && !slices.ContainsFunc(all, func(err error) bool { return !ipStoreTransient(err) })
+	case interface{ Unwrap() error }:
+		return ipStoreTransient(e.Unwrap())
+	case syscall.Errno:
+		switch e {
+		case syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED, syscall.ETIMEDOUT,
+			syscall.ENETDOWN, syscall.ENETUNREACH, syscall.EHOSTDOWN, syscall.EHOSTUNREACH:
+			return true
+		}
+		return false
+	case interface{ Timeout() bool }: // 연결 기한 초과
+		return e.Timeout()
+	}
+	return false
 }
 
 func (s *ipStore) close() { s.pool.Close() }

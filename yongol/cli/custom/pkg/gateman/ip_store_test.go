@@ -2,9 +2,12 @@ package gateman
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -12,8 +15,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // 실패 메시지에는 IP를 쓰지 않는다. 아래 주소는 공개 대역 검사를 통과하도록 지어낸 값이며 접속하지 않는다.
@@ -192,6 +199,152 @@ func TestIPStoreConfigNeedsVerifiedTLS(t *testing.T) {
 				t.Error("서버를 검증하지 않는 연결 설정을 고정 오류로 거절하지 않음")
 			}
 		})
+	}
+}
+
+func TestIPStoreTransient(t *testing.T) {
+	dial := func(err error) error {
+		return fmt.Errorf("dial error: %w", &net.OpError{Op: "dial", Net: "tcp", Err: err})
+	}
+	refused := dial(os.NewSyscallError("connect", syscall.ECONNREFUSED))
+	untrusted := &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"연결 거절", refused, true},
+		{"경로 없음", dial(os.NewSyscallError("connect", syscall.EHOSTUNREACH)), true},
+		{"연결 기한 초과", dial(context.DeadlineExceeded), true},
+		{"읽기 기한 초과", dial(os.ErrDeadlineExceeded), true},
+		{"DNS 일시 실패", &net.DNSError{IsTemporary: true}, true},
+		{"DNS 기한 초과", &net.DNSError{IsTimeout: true}, true},
+		{"모든 주소가 일시 실패", errors.Join(refused, dial(syscall.ENETUNREACH)), true},
+		{"없음", nil, false},
+		{"없는 이름", &net.DNSError{IsNotFound: true}, false},
+		{"취소", dial(context.Canceled), false},
+		{"소켓 파일 없음", dial(syscall.ENOENT), false},
+		{"소켓 권한", dial(syscall.EACCES), false},
+		{"인증서 검증", fmt.Errorf("tls error: %w", untrusted), false},
+		{"서버 이름", x509.HostnameError{Certificate: &x509.Certificate{}, Host: "a"}, false},
+		{"서버의 TLS 거절", &net.OpError{Op: "remote error", Err: tls.AlertError(42)}, false},
+		{"일부 주소만 일시 실패", errors.Join(refused, untrusted), false},
+		{"서버 기동 중", &pgconn.PgError{Code: "57P03"}, true},
+		{"연결 수 초과", &pgconn.PgError{Code: "53300"}, false},
+		{"비밀번호", &pgconn.PgError{Code: "28P01"}, false},
+		{"권한", &pgconn.PgError{Code: "42501"}, false},
+		{"없는 DB", &pgconn.PgError{Code: "3D000"}, false},
+		{"schema", &pgconn.PgError{Code: "42P01"}, false},
+		{"모르는 오류", errors.New("x"), false},
+	} {
+		if got := ipStoreTransient(c.err); got != c.want {
+			t.Errorf("%s: %v, 기대 %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestIPStorePingRetry(t *testing.T) {
+	ms := func(all ...int) (times []time.Duration) {
+		for _, n := range all {
+			times = append(times, time.Duration(n)*time.Millisecond)
+		}
+		return times
+	}
+	for _, c := range []struct {
+		name   string
+		cancel time.Duration           // 0이 아니면 이때 상위 컨텍스트를 취소한다.
+		result func(attempt int) error // 1부터 센다.
+		want   []time.Duration         // 시도한 시각
+		end    time.Duration
+		ok     bool
+	}{
+		{"첫 성공", 0, func(int) error { return nil }, ms(0), 0, true},
+		{"일시 실패 뒤 성공", 0, func(n int) error {
+			if n < 4 {
+				return syscall.ECONNREFUSED
+			}
+			return nil
+		}, ms(0, 250, 750, 1750), 1750 * time.Millisecond, true},
+		{"계속 실패", 0, func(int) error { return syscall.ECONNREFUSED },
+			ms(0, 250, 750, 1750, 3750, 5750, 7750, 9750, 11750), ipStoreBoot, false},
+		{"영구 실패", 0, func(int) error { return &pgconn.PgError{Code: "28P01"} }, ms(0), 0, false},
+		{"일시 실패 뒤 영구 실패", 0, func(n int) error {
+			if n == 1 {
+				return syscall.ECONNREFUSED
+			}
+			return x509.UnknownAuthorityError{}
+		}, ms(0, 250), 250 * time.Millisecond, false},
+		{"대기 중 취소", time.Second, func(int) error { return syscall.ECONNREFUSED }, ms(0, 250, 750), time.Second, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if c.cancel != 0 {
+					time.AfterFunc(c.cancel, cancel)
+				}
+				start := time.Now()
+				var times []time.Duration
+				err := ipStorePing(ctx, func(context.Context) error {
+					times = append(times, time.Since(start))
+					return c.result(len(times))
+				})
+				if (c.ok && err != nil) || (!c.ok && err != errIPStoreOpen) {
+					t.Error("결과가 성공 또는 고정 오류가 아님")
+				}
+				if !reflect.DeepEqual(times, c.want) || time.Since(start) != c.end {
+					t.Errorf("시도 %v, 종료 %v; 기대 %v, %v", times, time.Since(start), c.want, c.end)
+				}
+			})
+		})
+	}
+}
+
+// 응답이 없는 연결도 부팅 기한이나 상위 취소에서 멈춘다.
+func TestIPStorePingHang(t *testing.T) {
+	for _, limit := range []time.Duration{time.Second, time.Minute} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			start, calls := time.Now(), 0
+			err := ipStorePing(ctx, func(ctx context.Context) error {
+				calls++
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			if err != errIPStoreOpen || calls != 1 || time.Since(start) != min(limit, ipStoreBoot) {
+				t.Errorf("상위 기한 %v: %d번 시도하고 %v 뒤에 끝남", limit, calls, time.Since(start))
+			}
+		})
+	}
+}
+
+// 드라이버가 감싼 오류로도 구분한다. 가짜 연결 함수만 쓰고 접속하지 않는다.
+func TestIPStoreOpenRetriesDial(t *testing.T) {
+	for _, name := range []string{"PGPORT", "PGPASSWORD", "PGSERVICE", "PGSSLCERT", "PGSSLKEY", "PGSSLROOTCERT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("PGPASSFILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("PGHOST", "/tmp/gateman-none")
+	t.Setenv("PGUSER", "gate_test")
+	t.Setenv("PGDATABASE", "gate_test")
+	t.Setenv("PGSSLMODE", "disable")
+	config, err := ipStoreConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			return nil, &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return nil, x509.UnknownAuthorityError{}
+	}
+	if s, err := newIPStore(t.Context(), "a.example.invalid", config); s != nil || err != errIPStoreOpen {
+		t.Error("연결하지 못했는데 고정 오류로 실패하지 않음")
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("%d번 연결함, 기대 2번", n)
 	}
 }
 
