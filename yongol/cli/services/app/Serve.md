@@ -16,6 +16,11 @@
 
 두 모드 모두 `:8444` 에서 외부 HTTPS를 받는다. `tongmun` 은 별도로 `:8443` 에서 받은 상호 TLS 연결을 종료하지 않고 암호화된 원문 그대로 `tongmun.tongmun.svc:8443` 에 넘긴다.
 
+통문 모드의 8444에서만 HTTP/1.1 WebSocket 업그레이드를 전달한다.
+
+- `tongctl`은 쿼리·Origin·Cookie가 없는 `GET /ws`를 쓴다. Authorization은 Bearer 방식 한 줄만 받는다. 키는 `tmk1_` 뒤에 32바이트를 패딩 없는 base64url 43자 또는 소문자 16진수 64자로 인코딩한 형식이다. GateMan은 형식만 확인하고 실제 키와 권한은 통문이 확인한다.
+- 브라우저는 `GET /ws/{service}`와 동일 출처 Origin을 사용한다. 기존 8443의 상호 TLS 인증은 이 경로와 독립적이다.
+
 HTTPS 인증서와 키는 `/run/gateman/tls/tls.crt` 와 `/run/gateman/tls/tls.key` 에서 읽는다. 같은 폴더의 `ca.crt` 는 원본 서비스를 검증할 신뢰 루트다.
 
 ## 전달 전 입력 검사

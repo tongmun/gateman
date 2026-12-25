@@ -2,8 +2,11 @@ package gateman
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"log"
 	"net/http"
@@ -136,7 +139,7 @@ func TestTongmunProxyRefusesUpgrade(t *testing.T) {
 		{"Origin 접미사", "GET", path, set("Origin", own+".other.test"), http.StatusForbidden},
 		{"Origin 둘", "GET", path, set("Origin", own, own), http.StatusForbidden},
 		{"다른 Host", "GET", path, func(r *http.Request) { r.Host = "other.test" }, http.StatusMisdirectedRequest},
-		{"상호 TLS 경로", "GET", "/ws", nil, http.StatusBadRequest},
+		{"tongctl 경로의 브라우저 요청", "GET", "/ws", nil, http.StatusBadRequest},
 		{"빈 서비스", "GET", "/ws/", nil, http.StatusBadRequest},
 		{"대문자 서비스", "GET", "/ws/Tongmun", nil, http.StatusBadRequest},
 		{"중간 대문자", "GET", "/ws/tongMun", nil, http.StatusBadRequest},
@@ -330,5 +333,336 @@ func TestProxyRequiresTLS13(t *testing.T) {
 	}
 	if reached.Load() != 0 {
 		t.Error("TLS 1.2 업스트림에 요청이 도착함")
+	}
+}
+
+// 아래 tongctl 시험의 실패 메시지에는 헤더나 키를 싣지 않고 사례 이름, 상태, 횟수만 남긴다.
+const tongctlTestScheme = "Bearer tmk1_"
+
+// tongctlTestKey는 같은 바이트 32개로 만든 합성 키다.
+func tongctlTestKey(fill byte) string {
+	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{fill}, 32))
+}
+
+// tongctlTestHexKey는 같은 바이트 32개를 소문자 16진수로 적은 합성 키다.
+func tongctlTestHexKey(fill byte) string {
+	return hex.EncodeToString(bytes.Repeat([]byte{fill}, 32))
+}
+
+// tongctlTestRequest는 tongctl이 보내는 핸드셰이크다. Origin과 Cookie가 없다.
+func tongctlTestRequest(method, target, authorization string) *http.Request {
+	r := browserTestRequest(method, target)
+	r.Header.Del("Origin")
+	r.Header.Del("Cookie")
+	r.Header.Set("Authorization", authorization)
+	return r
+}
+
+func TestServeProxyTongctlSocket(t *testing.T) {
+	t.Run("43자 키", func(t *testing.T) { tongctlTestSocket(t, tongctlTestKey(0)) })
+	t.Run("64자 키", func(t *testing.T) { tongctlTestSocket(t, tongctlTestHexKey(0xa1)) })
+}
+
+// tongctlTestSocket은 key로 연 WebSocket이 양방향으로 중계되고 키가 집계와 로그에 남지 않는지 본다.
+func tongctlTestSocket(t *testing.T, key string) {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	seen, received := make(chan *http.Request, 1), make(chan string, 1)
+	h, e := injectionProxyHandler(t, serveModeTongmun, mustContract(t), func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Clone(r.Context())
+		conn, stream, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(relayTestWait))
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
+			"Sec-WebSocket-Accept: "+browserTestAccept+"\r\n\r\n"+browserTestPush)
+		frame := make([]byte, len(browserTestSend))
+		io.ReadFull(stream, frame)
+		received <- string(frame)
+		io.WriteString(conn, browserTestReply)
+	})
+	address, pool, stop := entryTestStart(t, h)
+	conn := entryTestDial(t, address, pool)
+	conn.SetDeadline(time.Now().Add(relayTestWait))
+
+	r := tongctlTestRequest(http.MethodGet, "/ws", tongctlTestScheme+key)
+	r.Header.Set("X-Tongmun-User", "forged")
+	if err := r.Write(conn); err != nil {
+		t.Fatal("요청을 보내지 못함")
+	}
+	stream := bufio.NewReader(conn)
+	response, err := http.ReadResponse(stream, r)
+	if err != nil {
+		t.Fatal("응답을 받지 못함")
+	}
+	if response.StatusCode != http.StatusSwitchingProtocols || response.Header.Get("Sec-WebSocket-Accept") != browserTestAccept {
+		t.Fatalf("업그레이드 실패: %d", response.StatusCode)
+	}
+	push := make([]byte, len(browserTestPush))
+	if _, err := io.ReadFull(stream, push); err != nil || string(push) != browserTestPush {
+		t.Fatal("원본이 먼저 보낸 프레임이 다름")
+	}
+	if _, err := io.WriteString(conn, browserTestSend); err != nil {
+		t.Fatal("프레임을 보내지 못함")
+	}
+	reply := make([]byte, len(browserTestReply))
+	if _, err := io.ReadFull(stream, reply); err != nil || string(reply) != browserTestReply {
+		t.Fatal("원본이 답한 프레임이 다름")
+	}
+	if <-received != browserTestSend {
+		t.Error("원본이 받은 프레임이 다름")
+	}
+	stop()
+
+	up := <-seen
+	if up.Method != http.MethodGet || up.RequestURI != "/ws" || up.Host != proxyTestHost {
+		t.Error("원본이 받은 메서드, 경로, Host가 다름")
+	}
+	if got := up.Header.Values("Authorization"); len(got) != 1 || got[0] != tongctlTestScheme+key {
+		t.Error("원본이 받은 인증 헤더가 다름")
+	}
+	for _, name := range []string{"Origin", "Cookie", "X-Tongmun-User"} {
+		if len(up.Header.Values(name)) != 0 {
+			t.Errorf("원본에 %s가 도착함", name)
+		}
+	}
+
+	var totals bytes.Buffer
+	e.writeTotals(&totals)
+	if strings.Contains(totals.String(), key) {
+		t.Error("집계에 키가 남음")
+	}
+	if logs.Len() != 0 {
+		t.Errorf("표준 로그에 %d바이트가 남음", logs.Len())
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.observed != 1 || e.injection.inspected != 1 || e.injection.blocked != 0 {
+		t.Errorf("관찰 %d, 검사 %d, 거절 %d", e.observed, e.injection.inspected, e.injection.blocked)
+	}
+}
+
+// 형식이 맞는 키의 인증은 통문이 하므로, 통문의 401이 헤더와 본문까지 그대로 와야 한다.
+func TestTongctlSocketUpstreamRefusal(t *testing.T) {
+	const challenge, answer = "Bearer realm=\"synthetic\"", "synthetic-refusal"
+	seen := make(chan []string, 1)
+	refuse := func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Values("Authorization")
+		w.Header().Set("WWW-Authenticate", challenge)
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, answer)
+	}
+	served, _ := injectionProxyHandler(t, serveModeTongmun, mustContract(t), refuse)
+	origin, roots := proxyTestUpstream(t, refuse)
+	keys := []string{tongctlTestKey(0), tongctlTestHexKey(0xa1)}
+	meta := make(chan *http.Request, len(keys))
+	observed := browserTestHandler(t, origin, roots, func(r *http.Request) { meta <- r })
+
+	for _, c := range []struct {
+		name string
+		h    http.Handler
+		key  string
+	}{
+		{"serveProxy", served, keys[0]},
+		{"serveProxy의 URL용 문자", served, tongctlTestKey(0xff)}, // 키에 밑줄이 들어간다.
+		{"serveProxy의 64자 키", served, keys[1]},
+		{"serveProxy의 숫자뿐인 64자 키", served, tongctlTestHexKey(0)},
+		{"serveProxy의 문자뿐인 64자 키", served, tongctlTestHexKey(0xff)},
+		{"관측", observed, keys[0]},
+		{"64자 키 관측", observed, keys[1]},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			key := c.key
+			w := httptest.NewRecorder()
+			c.h.ServeHTTP(w, tongctlTestRequest(http.MethodGet, "/ws", tongctlTestScheme+key))
+			if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != challenge || w.Body.String() != answer {
+				t.Errorf("통문의 거절이 바뀜: 상태 %d, 본문 %d바이트", w.Code, w.Body.Len())
+			}
+			select {
+			case got := <-seen:
+				if len(got) != 1 || got[0] != tongctlTestScheme+key {
+					t.Error("원본이 받은 인증 헤더가 다름")
+				}
+			default:
+				t.Error("요청이 원본에 도착하지 않음")
+			}
+		})
+	}
+
+	for _, key := range keys {
+		select {
+		case r := <-meta:
+			if len(r.Header.Values("Authorization")) != 0 {
+				t.Error("관측에 Authorization이 남음")
+			}
+			for name, values := range r.Header {
+				if strings.Contains(strings.Join(values, "\n"), key) {
+					t.Errorf("관측의 %s에 키가 남음", name)
+				}
+			}
+			if strings.Contains(r.URL.String(), key) {
+				t.Error("관측의 URL에 키가 남음")
+			}
+		default:
+			t.Error("관측이 도착하지 않음")
+		}
+	}
+}
+
+func TestServeProxyRefusesTongctlSocket(t *testing.T) {
+	var reached atomic.Int32
+	h, e := injectionProxyHandler(t, serveModeTongmun, mustContract(t), func(http.ResponseWriter, *http.Request) { reached.Add(1) })
+	set := func(name string, values ...string) func(*http.Request) {
+		return func(r *http.Request) { r.Header[http.CanonicalHeaderKey(name)] = values }
+	}
+	drop := func(name string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Del(name) }
+	}
+	const (
+		path   = "/ws"
+		own    = "https://" + proxyTestHost
+		bad    = http.StatusBadRequest
+		denied = http.StatusUnauthorized
+	)
+	key := tongctlTestKey(0)
+	valid := tongctlTestScheme + key
+	hexKey := tongctlTestHexKey(0xa1)
+	validHex := tongctlTestScheme + hexKey
+	standard := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0xff}, 32)) // 빗금이 들어간다.
+	for _, c := range []struct {
+		name, method, target string
+		change               func(*http.Request)
+		status               int
+	}{
+		{"쿼리", "GET", "/ws?a=b", nil, bad},
+		{"빈 쿼리", "GET", "/ws?", nil, bad},
+		{"인코딩", "GET", "/%77s", nil, bad},
+		{"인코딩한 빗금", "GET", "/ws%2F", nil, bad},
+		{"끝 빗금", "GET", "/ws/", nil, bad},
+		{"겹친 빗금", "GET", "//ws", nil, bad},
+		{"점 경로", "GET", "/./ws", nil, bad},
+		{"대문자 경로", "GET", "/WS", nil, bad},
+		{"다른 경로", "GET", "/", nil, bad},
+
+		{"같은 Origin", "GET", path, set("Origin", own), bad},
+		{"다른 Origin", "GET", path, set("Origin", "https://other.test"), bad},
+		{"Origin null", "GET", path, set("Origin", "null"), bad},
+		{"빈 Origin", "GET", path, set("Origin", ""), bad},
+		{"Origin 둘", "GET", path, set("Origin", own, own), bad},
+		{"Cookie", "GET", path, set("Cookie", browserTestCookie), bad},
+		{"빈 Cookie", "GET", path, set("Cookie", ""), bad},
+
+		{"인증 없음", "GET", path, drop("Authorization"), denied},
+		{"빈 인증", "GET", path, set("Authorization", ""), denied},
+		{"인증 두 줄", "GET", path, set("Authorization", valid, valid), denied},
+		{"둘째 줄이 빈 인증", "GET", path, set("Authorization", valid, ""), denied},
+		{"한 줄에 인증 둘", "GET", path, set("Authorization", valid+", "+valid), denied},
+		{"다른 방식", "GET", path, set("Authorization", "Basic tmk1_"+key), denied},
+		{"소문자 방식", "GET", path, set("Authorization", "bearer tmk1_"+key), denied},
+		{"방식 없음", "GET", path, set("Authorization", "tmk1_"+key), denied},
+		{"공백 둘", "GET", path, set("Authorization", "Bearer  tmk1_"+key), denied},
+		{"앞 공백", "GET", path, set("Authorization", " "+valid), denied},
+		{"뒤 공백", "GET", path, set("Authorization", valid+" "), denied},
+		{"접두사 없음", "GET", path, set("Authorization", "Bearer "+key), denied},
+		{"다른 접두사", "GET", path, set("Authorization", "Bearer tmk2_"+key), denied},
+		{"대문자 접두사", "GET", path, set("Authorization", "Bearer TMK1_"+key), denied},
+		{"빈 키", "GET", path, set("Authorization", tongctlTestScheme), denied},
+		{"42자 키", "GET", path, set("Authorization", valid[:len(valid)-1]), denied},
+		{"44자 키", "GET", path, set("Authorization", valid+"A"), denied},
+		{"채움 문자", "GET", path, set("Authorization", valid+"="), denied},
+		{"표준 base64 문자", "GET", path, set("Authorization", tongctlTestScheme+standard), denied},
+		{"남는 비트", "GET", path, set("Authorization", valid[:len(valid)-1]+"B"), denied},
+		{"키 뒤 줄바꿈", "GET", path, set("Authorization", valid+"\n"), denied}, // base64 해독기는 줄바꿈을 건너뛴다.
+
+		{"대문자 16진수", "GET", path, set("Authorization", tongctlTestScheme+strings.ToUpper(hexKey)), denied},
+		{"대문자가 하나 섞인 16진수", "GET", path, set("Authorization", tongctlTestScheme+"A"+hexKey[1:]), denied},
+		{"63자 16진수", "GET", path, set("Authorization", validHex[:len(validHex)-1]), denied},
+		{"65자 16진수", "GET", path, set("Authorization", validHex+"a"), denied},
+		{"16진수가 아닌 첫 문자", "GET", path, set("Authorization", tongctlTestScheme+"g"+hexKey[1:]), denied},
+		{"16진수가 아닌 중간 문자", "GET", path, set("Authorization", tongctlTestScheme+hexKey[:32]+"g"+hexKey[33:]), denied},
+		{"16진수가 아닌 끝 문자", "GET", path, set("Authorization", validHex[:len(validHex)-1]+"g"), denied},
+		{"줄바꿈으로 64자를 채움", "GET", path, set("Authorization", validHex[:len(validHex)-1]+"\n"), denied},
+		{"64자 키 뒤 줄바꿈", "GET", path, set("Authorization", validHex+"\n"), denied},
+		{"64자 키 두 줄", "GET", path, set("Authorization", validHex, validHex), denied},
+
+		{"다른 Host", "GET", path, func(r *http.Request) { r.Host = "other.test" }, http.StatusMisdirectedRequest},
+		{"순환", "GET", path, set("Via", "1.1 "+proxyTestHost), http.StatusLoopDetected},
+		{"인증 숨김", "GET", path, set("Connection", "Upgrade, Authorization"), bad},
+		{"close", "GET", path, set("Connection", "Upgrade, close"), bad},
+		{"Connection 없음", "GET", path, drop("Connection"), bad},
+		{"Upgrade 없음", "GET", path, drop("Upgrade"), bad},
+		{"다른 프로토콜", "GET", path, set("Upgrade", "h2c"), bad},
+		{"프로토콜 둘", "GET", path, set("Upgrade", "websocket", "websocket"), bad},
+		{"버전", "GET", path, set("Sec-WebSocket-Version", "8"), bad},
+		{"버전 없음", "GET", path, drop("Sec-WebSocket-Version"), bad},
+		{"짧은 WebSocket 키", "GET", path, set("Sec-WebSocket-Key", "c2hvcnQ="), bad},
+		{"WebSocket 키 둘", "GET", path, set("Sec-WebSocket-Key", browserTestKey, browserTestKey), bad},
+		{"POST", "POST", path, nil, bad},
+		{"HTTP/1.0", "GET", path, func(r *http.Request) { r.Proto, r.ProtoMinor = "HTTP/1.0", 0 }, bad},
+		{"HTTP/2", "GET", path, func(r *http.Request) { r.Proto, r.ProtoMajor, r.ProtoMinor = "HTTP/2.0", 2, 0 }, bad},
+		{"본문", "GET", path, func(r *http.Request) { r.ContentLength = 1 }, bad},
+		{"청크 본문", "GET", path, func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }, bad},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := tongctlTestRequest(c.method, c.target, valid)
+			if c.change != nil {
+				c.change(r)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != c.status || w.Body.Len() != 0 {
+				t.Errorf("상태 %d, 본문 %d바이트, want %d", w.Code, w.Body.Len(), c.status)
+			}
+		})
+	}
+	if reached.Load() != 0 || e.observed != 0 || e.injection.inspected != 0 {
+		t.Errorf("거절한 요청의 원본 도달 %d, 관찰 %d, 검사 %d", reached.Load(), e.observed, e.injection.inspected)
+	}
+}
+
+// tongctl의 키는 통문의 /ws에서만 통하고, 업그레이드가 아닌 /ws 요청은 전과 같이 넘긴다.
+func TestServeProxySeparatesTongctlSocket(t *testing.T) {
+	plain := func(r *http.Request) {
+		r.Header.Del("Connection")
+		r.Header.Del("Upgrade")
+		r.Header.Del("Authorization")
+	}
+	for _, c := range []struct {
+		name, mode, target string
+		change             func(*http.Request)
+		status             int // 204는 원본의 답이다.
+	}{
+		{"독립 웹서비스의 tongctl 경로", serveModeWebsite, "/ws", nil, http.StatusBadRequest},
+		{"독립 웹서비스의 브라우저 경로", serveModeWebsite, "/ws/tongmun", nil, http.StatusBadRequest},
+		{"통문의 브라우저 경로에 키만 보냄", serveModeTongmun, "/ws/tongmun", nil, http.StatusForbidden},
+		{"독립 웹서비스의 일반 요청", serveModeWebsite, "/ws", plain, http.StatusNoContent},
+		{"통문의 일반 요청", serveModeTongmun, "/ws", plain, http.StatusNoContent},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var reached atomic.Int32
+			h, e := injectionProxyHandler(t, c.mode, mustContract(t), func(w http.ResponseWriter, _ *http.Request) {
+				reached.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			})
+			r := tongctlTestRequest(http.MethodGet, c.target, tongctlTestScheme+tongctlTestKey(0))
+			if c.change != nil {
+				c.change(r)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var forwarded int32
+			if c.status == http.StatusNoContent {
+				forwarded = 1
+			}
+			if w.Code != c.status || reached.Load() != forwarded || e.observed != uint64(forwarded) {
+				t.Errorf("상태 %d, 원본 도달 %d, 관찰 %d, want %d, %d", w.Code, reached.Load(), e.observed, c.status, forwarded)
+			}
+		})
 	}
 }

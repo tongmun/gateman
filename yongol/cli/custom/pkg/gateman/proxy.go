@@ -39,7 +39,7 @@ var proxyCredential = regexp.MustCompile(`authorization|cookie|token|secret|pass
 	`jwt|assertion|verifier|access-?key|key$|^(x-)?(auth|code|sig|sid|otp|pin)$|^referer$|^sec-websocket-protocol$`)
 
 // tongmunSocket은 브라우저 알림 경로다. 서비스 이름은 통문 broker의 serviceName 규칙과 같다.
-// 상호 TLS 전용인 /ws는 들어가지 않는다.
+// tongctl이 쓰는 /ws는 들어가지 않는다. 그 경로는 keySocket이 따로 가린다.
 var tongmunSocket = regexp.MustCompile(`^/ws/[a-z][a-z0-9-]{0,62}$`)
 
 func proxyName(name string) string {
@@ -53,8 +53,8 @@ func reverseProxy(host string, upstream *url.URL, roots *x509.CertPool, observe 
 	return fixedProxy(host, upstream, roots, observe, proxyRefusal, nil)
 }
 
-// tongmunProxy는 reverseProxy에 통문의 브라우저 알림 WebSocket만 더 허용한다.
-// 쿠키와 서비스 권한은 통문이 검사한다.
+// tongmunProxy는 reverseProxy에 통문의 브라우저 알림 WebSocket과 tongctl의 /ws WebSocket만 더 허용한다.
+// 쿠키와 API 키의 인증, 서비스 권한은 통문이 검사한다.
 func tongmunProxy(host string, upstream *url.URL, roots *x509.CertPool, observe func(*http.Request)) (http.Handler, error) {
 	return fixedProxy(host, upstream, roots, observe, tongmunRefusal, nil)
 }
@@ -142,10 +142,17 @@ func proxyRefusal(host string, r *http.Request) int {
 	return 0
 }
 
-// tongmunRefusal은 같은 출처의 브라우저가 연 알림 WebSocket이면 업그레이드를 허용한다.
+// tongmunRefusal은 같은 출처의 브라우저가 연 알림 WebSocket과 tongctl이 API 키로 연 /ws WebSocket이면
+// 업그레이드를 허용한다.
 func tongmunRefusal(host string, r *http.Request) int {
 	if status := proxyTargetRefusal(host, r); status != 0 || !proxyUpgrading(r) {
 		return status
+	}
+	if keySocket(r) {
+		if !proxyKey(r.Header) {
+			return http.StatusUnauthorized
+		}
+		return 0
 	}
 	if !browserSocket(r) {
 		return http.StatusBadRequest
@@ -156,11 +163,44 @@ func tongmunRefusal(host string, r *http.Request) int {
 	return 0
 }
 
+// keySocket은 tongctl이 /ws로 보낸 올바른 WebSocket 핸드셰이크인지 본다.
+// 원문 대상을 대조하므로 쿼리, 빈 ?, 인코딩한 경로, 끝 빗금은 들어가지 않는다.
+// Origin이나 Cookie가 있으면 값이 비어 있어도 브라우저 요청으로 보고 받지 않는다.
+func keySocket(r *http.Request) bool {
+	return r.RequestURI == "/ws" && len(r.Header.Values("Origin")) == 0 && len(r.Header.Values("Cookie")) == 0 &&
+		proxyHandshake(r)
+}
+
+// proxyKey는 Authorization이 통문 API 키 형식인지만 본다. 키가 유효한지는 통문이 판정한다.
+// 통문과 같이 32바이트를 base64url 43자나 소문자 16진수 64자로 적은 두 형식만 받는다.
+func proxyKey(header http.Header) bool {
+	values := header.Values("Authorization")
+	if len(values) != 1 {
+		return false
+	}
+	key, ok := strings.CutPrefix(values[0], "Bearer tmk1_")
+	if !ok {
+		return false
+	}
+	if len(key) == 64 {
+		return strings.Trim(key, "0123456789abcdef") == "" // 다른 문자가 하나라도 있으면 남는다.
+	}
+	if len(key) != 43 { // 디코더가 줄바꿈을 건너뛰므로 길이도 따로 본다.
+		return false
+	}
+	secret, err := base64.RawURLEncoding.Strict().DecodeString(key)
+	return err == nil && len(secret) == 32
+}
+
 // browserSocket은 알림 경로로 온 올바른 WebSocket 핸드셰이크인지 본다.
 func browserSocket(r *http.Request) bool {
+	return tongmunSocket.MatchString(r.URL.EscapedPath()) && proxyHandshake(r)
+}
+
+// proxyHandshake는 경로와 무관하게 HTTP/1.1 WebSocket 핸드셰이크의 형식을 본다.
+func proxyHandshake(r *http.Request) bool {
 	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.ProtoMinor != 1 ||
-		r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
-		!tongmunSocket.MatchString(r.URL.EscapedPath()) || !proxyWebSocket(r.Header) {
+		r.ContentLength != 0 || len(r.TransferEncoding) != 0 || !proxyWebSocket(r.Header) {
 		return false
 	}
 	upgrade := false
