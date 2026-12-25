@@ -1,0 +1,38 @@
+openapi: 3.1.0
+info:
+  title: GateMan
+  version: "0.0.1"
+tags:
+  - name: web
+paths:
+  /gateman/:
+    get:
+      operationId: ReadPage
+      tags: [web]
+      summary: 진입점 상태
+      security: []
+      parameters:
+        - {name: X-Tongmun-Email, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: 비공개 진입점 현황
+          content:
+            text/html:
+              schema: {type: string}
+        "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
+        "500": {$ref: '#/components/responses/Error'}
+components:
+  schemas:
+    Error:
+      type: object
+      required: [code, error]
+      properties:
+        code: {type: string}
+        error: {type: string}
+  responses:
+    Error:
+      description: 요청을 처리하지 못함
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}

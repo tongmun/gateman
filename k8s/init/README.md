@@ -4,7 +4,7 @@
 
 ## 배포 묶음 입력
 
-저장소 밖의 빌드 사본에서 [기본 구성](../tongmun)과 이 디렉터리의 상대 위치를 유지한다. 이 디렉터리에 통문의 실제 OpenAPI를 `tongmun.yaml`로 넣고, `image.env` 한 줄에 `gatemanImage`를 실제 OCI 이미지의 저장소 주소와 매니페스트 digest로 지정한다. 두 파일을 준비하지 않으면 Kustomize 렌더링이 실패한다. 렌더링한 자원 7개를 `apiVersion: v1`, `kind: List`의 `items`로 묶은 결과가 설치 묶음의 `gateman/k8s/init.json`이다. 입력과 출력은 저장소에 넣지 않는다.
+저장소 밖의 빌드 사본에서 [기본 구성](../tongmun)과 이 디렉터리의 상대 위치를 유지한다. 이 디렉터리에 통문의 실제 OpenAPI를 `tongmun.yaml`로 넣고, `image.env` 한 줄에 `gatemanImage`를 실제 OCI 이미지의 저장소 주소와 매니페스트 digest로 지정한다. 두 파일을 준비하지 않으면 Kustomize 렌더링이 실패한다. 렌더링한 자원 8개를 `apiVersion: v1`, `kind: List`의 `items`로 묶은 결과가 설치 묶음의 `gateman/k8s/init.json`이다. 입력과 출력은 저장소에 넣지 않는다.
 
 오프라인 시험에 사용한 `registry.invalid`는 외부에서 가져올 수 없다. 설치 전에 동일 digest로 이미지를 공급하고 실제 저장소 주소를 지정해야 한다. 이 구성은 인증서·계정·이미지를 발급하거나 배포하지 않는다.
 
@@ -29,3 +29,7 @@
 - `gateman-remote-client` Secret은 SSH 중계 워커 전용이다. GateMan은 `gateman-remote` ConfigMap의 공개 인증서와 전용 CA만 사용한다. 검증 Job의 개인 키나 중계용 개인 키를 GateMan에 넣지 않는다.
 - 릴레이의 mTLS 지문과 루프백 연결을 확인한 뒤 `X-GateMan-Viewer-IP` 한 개로 공인 접속자 주소를 확인한다. PostgreSQL 주소 차단 장부와 감사는 사용한다. 이 모드는 AWS WAF 동적 차단 목록 동기화와 기기용 8443 중계를 제공하지 않는다.
 - 비공개로 돌아갈 때는 릴레이를 멈추고 기존 `gateman-tongmun` 설정과 프로브를 복원한다. 재전환할 때 기존 인증 자료를 검증하며 덮어쓰지 않는다.
+
+## 내부 상태 화면
+
+통문에서 `GET /gateman/`을 `http://gateman.gateman.svc:8080`으로 전달한다. 통문의 송신 정책과 서비스 등록 및 RoleMan의 `route/gateman`에 `ReadPage` 권한이 필요하다. 8080은 통문 파드에서만 접근해야 한다. NetworkPolicy를 집행하는 환경에서만 사용하고 외부 Ingress와 직접 연결하지 않는다. `mode=remote`로 전환하면 8080 리스너가 열리지 않는다.

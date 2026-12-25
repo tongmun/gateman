@@ -13,6 +13,10 @@ import (
 var Funcs = tm.Registry{
 	"CheckRequest": {Fn: CheckRequest, Usage: "in:\n  input: string\nout:\n  result: any\n"},
 	"Serve":        {Fn: Serve},
+	"ReadPage":     {Fn: ReadPage, Usage: "in: {request: object}\nout: {content: string, policy: string}\n"},
+	"LocalWeb":     {Fn: LocalWeb, Usage: "in: {}\n"},
+	"OpenLocal":    {Fn: OpenLocal},
+	"CloseLocal":   {Fn: CloseLocal},
 }
 
 // errInput은 입력의 내용이나 원래 오류를 담지 않는다.

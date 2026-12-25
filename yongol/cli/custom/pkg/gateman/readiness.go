@@ -31,14 +31,23 @@ func (e *servedEntry) requireGuard(guard *ipGuard) error {
 
 // readiness는 외부 리스너가 모두 열렸고 IP 방어가 지금 준비됐는지 답한다.
 type readiness struct {
+	last   atomic.Pointer[readinessSample]
 	check  func(context.Context) bool
 	opened atomic.Bool // 외부 리스너를 모두 연 뒤에만 참이다.
+}
+
+// 상태 화면은 이 결과만 읽는다. 화면 조회가 DB 검사나 TLS 연결을 일으키지 않는다.
+type readinessSample struct {
+	checked time.Time
+	ready   bool
 }
 
 func (p *readiness) ok(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, ipGuardTimeout)
 	defer cancel()
-	return p.check(ctx)
+	result := p.check(ctx)
+	p.last.Store(&readinessSample{time.Now(), result})
+	return result
 }
 
 // wait는 IP 방어가 준비될 때까지 다시 확인한다. ctx가 먼저 끝나면 false다.

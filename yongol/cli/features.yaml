@@ -11,3 +11,11 @@ features:
         path: gateman serve
         desc: 외부 진입점 한 곳의 요청을 고정된 원본으로 전달
         public: true
+  - id: web
+    name: 진입점 현황
+    desc: 통문이 허가한 사용자에게 통계를 보여 준다.
+    ops:
+      - op: ReadPage
+        path: GET /gateman/
+        desc: 진입점 상태 화면을 읽는다.
+        public: true

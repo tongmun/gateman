@@ -62,7 +62,21 @@ HTTPS 인증서와 키는 `/run/gateman/tls/tls.crt` 와 `/run/gateman/tls/tls.k
 
 - `도구` 는 `consumer/pkg/gateman` 에서 참조한다
 
+- `서버` 는 `yongol/serve` 에서 참조한다
+
+## tangdown:규칙
+
+- `비공개 설치` 는 `도구`.`LocalWeb` 쓰는 규칙이다
+
+## tangdown:사안
+
+- `내부 화면 사용` 의 경우에
+  1. `비공개 설치` 는 일반 규칙이다
+
 ## tangdown:업무
 
 - `Serve` 를 한다면
-  1. `도구`.`Serve` 한다
+  1. `내부 화면 사용` 이 아니면 `도구`.`Serve` 한다
+  2. `내부 화면 사용` 이면 `도구`.`OpenLocal` 한다
+  3. `내부 화면 사용` 이면 `서버`.`Run` 한다
+  4. `내부 화면 사용` 이면 `도구`.`CloseLocal` 한다

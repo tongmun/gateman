@@ -7,7 +7,14 @@ metadata:
 roles: []
 backend:
   module: gateman
-  controller: opencli
+  controller: [opencli, openapi]
+  auth: {type: tongmun}
+  http:
+    port: 8080
+    body_limit: 8KiB
+    header_limit: 16KiB
+  observability:
+    metrics: {enabled: false}
   tangdown: ko
 frontend:
   enabled: false

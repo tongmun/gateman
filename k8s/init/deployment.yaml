@@ -20,6 +20,7 @@ spec:
           ports:
             - $patch: replace
             - {name: https, containerPort: 8444, protocol: TCP}
+            - {name: status, containerPort: 8080, protocol: TCP}
           volumeMounts:
             - mountPath: /run/gateman/sync
               $patch: delete

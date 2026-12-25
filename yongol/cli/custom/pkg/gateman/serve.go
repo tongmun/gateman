@@ -73,6 +73,11 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 	if err != nil {
 		return err
 	}
+	return e.serveGuarded(run)
+}
+
+func (e *servedEntry) serveGuarded(run context.Context) error {
+	var err error
 	var guard *ipGuard
 	if e.remote {
 		guard, err = openPrivateGuard(run, serveConfigDir, e.cert.Leaf, e.roots, e.site)
@@ -162,6 +167,7 @@ func serveWebsite(upstream string) bool {
 
 // servedEntry는 검증을 마쳐 리스너만 열면 되는 진입점이다.
 type servedEntry struct {
+	local    *localGate
 	private  bool
 	remote   bool
 	roots    *x509.CertPool
@@ -410,6 +416,10 @@ func (e *servedEntry) runGuarded(ctx context.Context, listen func(address string
 	}
 	var first error
 	state := &readiness{check: ready}
+	if e.local != nil {
+		e.local.state.Store(state)
+		defer e.local.state.Store(nil)
+	}
 	if ready != nil {
 		start(func() error { return state.serve(ctx, probe) })
 		if state.wait(ctx) {
