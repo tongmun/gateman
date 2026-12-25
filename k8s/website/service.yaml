@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateman-website
+  namespace: gateman
+  labels:
+    app.kubernetes.io/name: gateman
+    app.kubernetes.io/instance: website
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateman
+    app.kubernetes.io/instance: website
+  ports:
+    - name: https
+      port: 8444
+      targetPort: https
+      protocol: TCP

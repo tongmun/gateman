@@ -1,0 +1,18 @@
+# 합성 독립 웹사이트용 GateMan.
+# 네임스페이스 gateman·site와 Secret gateman-website-tls는 여기서 만들지 않는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+  - site-networkpolicy.yaml
+
+# 이름에 내용 해시가 붙으므로 설정이나 정책을 바꾸면 파드가 교체된다.
+configMapGenerator:
+  - name: gateman-website
+    namespace: gateman
+    files:
+      - entry.json
+      - website.yaml

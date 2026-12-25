@@ -1,0 +1,6 @@
+{
+  "mode": "website",
+  "host": "site.example.invalid",
+  "upstream": "https://site.site.svc:8443",
+  "policy": "website"
+}

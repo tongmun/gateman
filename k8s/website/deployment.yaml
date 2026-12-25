@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateman-website
+  namespace: gateman
+  labels:
+    app.kubernetes.io/name: gateman
+    app.kubernetes.io/instance: website
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateman
+      app.kubernetes.io/instance: website
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateman
+        app.kubernetes.io/instance: website
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532 # 0440으로 붙인 Secret을 읽는 데 필요하다.
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateman
+          image: gateman:0.1.0
+          args:
+            - serve
+          ports:
+            - name: https
+              containerPort: 8444
+              protocol: TCP
+          startupProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gateman
+              readOnly: true
+            - name: tls
+              mountPath: /run/gateman/tls
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: gateman-website
+        - name: tls
+          secret:
+            secretName: gateman-website-tls
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+              - key: ca.crt # 원본 서비스의 신뢰 루트
+                path: ca.crt

@@ -1,0 +1,78 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../tongmun/k8s/tongmun
+  - frontman-networkpolicy.yaml
+
+patches:
+  # 통문 WSS의 NodePort 우회 경로를 없앤다.
+  # 원본의 포트 순서나 번호가 바뀌면 test에서 빌드가 실패한다.
+  - target:
+      version: v1
+      kind: Service
+      name: tongmun
+      namespace: tongmun
+    patch: |-
+      - op: test
+        path: /spec/ports/0/port
+        value: 8443
+      - op: test
+        path: /spec/ports/0/nodePort
+        value: 30843
+      - op: remove
+        path: /spec/ports/0/nodePort
+      - op: replace
+        path: /spec/type
+        value: ClusterIP
+
+  # 정책은 합집합으로 적용되므로 새 정책을 더하지 않고 기존 ingress 전체를 바꾼다.
+  # 포트는 Service의 targetPort와 같은 컨테이너 포트 이름이다.
+  - target:
+      group: networking.k8s.io
+      version: v1
+      kind: NetworkPolicy
+      name: tongmun
+      namespace: tongmun
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          # WSS(Service 8443): 승인된 내부 토문 파드만. 상호 TLS는 통문이 확인한다.
+          # 새 토문을 추가할 때는 이 명단과 통문별 상호 TLS 승인을 각각 별도로 갱신해야 한다.
+          # 한쪽만 갱신하면 접속할 수 없다.
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: pushman
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: pushman
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: mdman
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: mdman
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: gateman
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gateman
+                    app.kubernetes.io/instance: tongmun
+            ports:
+              - protocol: TCP
+                port: wss
+          # HTTPS(Service 8444): 통문용 GateMan 파드만.
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: gateman
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gateman
+                    app.kubernetes.io/instance: tongmun
+            ports:
+              - protocol: TCP
+                port: https

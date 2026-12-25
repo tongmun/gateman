@@ -1,0 +1,249 @@
+package gateman
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	tm "github.com/tangine/tangine/go/pkg/tangine"
+)
+
+const (
+	serveConfigDir = "/etc/gateman"
+	serveTLSDir    = "/run/gateman/tls"
+
+	serveHTTPSAddress = ":8444"
+	serveRelayAddress = ":8443" // 통문의 상호 TLS 원문 전달 전용
+
+	serveModeTongmun = "tongmun"
+	serveModeWebsite = "website"
+
+	serveTongmunHost     = "tm.parkjunwoo.com"
+	serveTongmunUpstream = "https://tongmun-https.tongmun.svc:8444"
+	serveTongmunRelay    = "tongmun.tongmun.svc:8443"
+)
+
+// 파일 이름, 설정 값, 원래 오류를 담지 않는다.
+var (
+	errServeContext = errors.New("gateman: 실행 맥락 없음")
+	errServeConfig  = errors.New("gateman: 진입점 설정 오류")
+	errServePolicy  = errors.New("gateman: 정책 파일을 읽을 수 없음")
+	errServeTLS     = errors.New("gateman: 인증서·키·신뢰 루트 오류")
+	errServeListen  = errors.New("gateman: 리스너를 열 수 없음")
+	errServeStopped = errors.New("gateman: 진입점이 예기치 않게 멈춤")
+)
+
+const serveLabel = `[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?`
+
+var (
+	serveHost    = regexp.MustCompile(`^(?:` + serveLabel + `\.)+[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
+	serveService = regexp.MustCompile(`^https://` + serveLabel + `\.(` + serveLabel + `)\.svc:([1-9][0-9]{0,4})$`)
+)
+
+// Serve는 설정한 진입점 하나를 열고 SIGTERM이나 맥락 취소까지 중계한다.
+func Serve(ctx tm.Context, _ tm.Backing) error {
+	parent, ok := ctx.(context.Context) // 용골 CLI가 넘기는 맥락은 context.Context를 품는다.
+	if !ok {
+		return errServeContext
+	}
+	run, stop := signal.NotifyContext(parent, syscall.SIGTERM)
+	defer stop()
+	e, err := loadServe(serveConfigDir, serveTLSDir)
+	if err != nil {
+		return err
+	}
+	return e.run(run, func(address string) (net.Listener, error) { return net.Listen("tcp", address) })
+}
+
+type serveConfig struct {
+	mode, host, upstream, policy string
+}
+
+// parseServeConfig는 네 키가 모두 있고 대상이 허용 범위인 설정만 받는다.
+func parseServeConfig(data []byte) (serveConfig, error) {
+	var c serveConfig
+	value, issue := decodeBody(data)
+	fields, ok := value.(map[string]any)
+	if issue != contractOK || !ok || len(fields) != 4 {
+		return serveConfig{}, errServeConfig
+	}
+	for name, to := range map[string]*string{
+		"mode": &c.mode, "host": &c.host, "upstream": &c.upstream, "policy": &c.policy,
+	} {
+		if *to, ok = fields[name].(string); !ok {
+			return serveConfig{}, errServeConfig
+		}
+	}
+	if c.policy != c.mode || !c.allowed() {
+		return serveConfig{}, errServeConfig
+	}
+	return c, nil
+}
+
+func (c serveConfig) allowed() bool {
+	switch c.mode {
+	case serveModeTongmun:
+		return c.host == serveTongmunHost && c.upstream == serveTongmunUpstream
+	case serveModeWebsite:
+		return c.host != serveTongmunHost && serveExternal(c.host) && serveWebsite(c.upstream)
+	}
+	return false
+}
+
+// serveExternal은 포트가 없는 소문자 DNS 이름만 받고 IP와 내부 이름을 거절한다.
+func serveExternal(host string) bool {
+	if len(host) > 253 || !serveHost.MatchString(host) {
+		return false
+	}
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	return last != "svc" && last != "local" && last != "localhost"
+}
+
+// serveWebsite는 <service>.<namespace>.svc:port만 받는다. GateMan 자신과 통문은 대상이 될 수 없다.
+func serveWebsite(upstream string) bool {
+	found := serveService.FindStringSubmatch(upstream)
+	if found == nil || found[1] == "gateman" || found[1] == "tongmun" {
+		return false
+	}
+	port, err := strconv.Atoi(found[2])
+	return err == nil && port <= 65535
+}
+
+// servedEntry는 검증을 마쳐 리스너만 열면 되는 진입점이다.
+type servedEntry struct {
+	cert     tls.Certificate
+	handler  http.Handler
+	observer *entryObserver // handler가 관찰을 맡기는 집계. nil이면 보고하지 않는다.
+	relay    string         // 비어 있으면 원문 전달 리스너를 열지 않는다.
+}
+
+// loadServe는 설정, 정책, 인증서를 모두 검증한다. 리스너는 열지 않는다.
+func loadServe(configDir, tlsDir string) (*servedEntry, error) {
+	data, err := os.ReadFile(filepath.Join(configDir, "entry.json"))
+	if err != nil {
+		return nil, errServeConfig
+	}
+	config, err := parseServeConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := os.ReadFile(filepath.Join(configDir, config.policy+".yaml"))
+	if err != nil {
+		return nil, errServePolicy
+	}
+	policy, err := compileContract(spec)
+	if err != nil {
+		return nil, err // 명세 내용이 없는 고정 오류다.
+	}
+	cert, roots, err := loadServeTLS(tlsDir, config.host)
+	if err != nil {
+		return nil, err
+	}
+	observer := newEntryObserver(policy)
+	handler, err := serveProxy(config, roots, observer.observe)
+	if err != nil {
+		return nil, err
+	}
+	e := &servedEntry{cert: cert, handler: handler, observer: observer}
+	if config.mode == serveModeTongmun {
+		e.relay = serveTongmunRelay
+	}
+	return e, nil
+}
+
+// loadServeTLS는 지금 host의 서버 인증서로 쓸 수 있는 키 쌍과 원본 서비스의 신뢰 루트를 읽는다.
+func loadServeTLS(dir, host string) (tls.Certificate, *x509.CertPool, error) {
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
+	if err != nil {
+		return tls.Certificate{}, nil, errServeTLS
+	}
+	leaf, now := cert.Leaf, time.Now()
+	if leaf == nil || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) || leaf.VerifyHostname(host) != nil ||
+		!slices.ContainsFunc(leaf.ExtKeyUsage, func(u x509.ExtKeyUsage) bool {
+			return u == x509.ExtKeyUsageServerAuth || u == x509.ExtKeyUsageAny
+		}) {
+		return tls.Certificate{}, nil, errServeTLS
+	}
+	ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(ca) {
+		return tls.Certificate{}, nil, errServeTLS
+	}
+	return cert, roots, nil
+}
+
+func serveProxy(c serveConfig, roots *x509.CertPool, observe func(*http.Request)) (http.Handler, error) {
+	upstream, err := url.Parse(c.upstream)
+	if err != nil {
+		return nil, errServeConfig
+	}
+	if c.mode == serveModeTongmun {
+		return tongmunProxy(c.host, upstream, roots, observe)
+	}
+	return reverseProxy(c.host, upstream, roots, observe)
+}
+
+// run은 리스너를 모두 연 뒤 중계한다. 하나라도 끝나면 나머지도 멈추고, 정리가 끝난 뒤 첫 오류를 돌려준다.
+func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.Listener, error)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	https, err := listen(serveHTTPSAddress)
+	if err != nil {
+		return errServeListen
+	}
+	defer https.Close()
+	tasks := []func() error{func() error { return serveEntry(ctx, https, e.cert, e.handler) }}
+	if e.relay != "" {
+		raw, err := listen(serveRelayAddress)
+		if err != nil {
+			return errServeListen
+		}
+		defer raw.Close()
+		tasks = append(tasks, func() error { return relayTLS(ctx, raw, e.relay) })
+	}
+
+	if e.observer != nil {
+		// 종료 신호와 분리해, 남은 핸들러의 관찰까지 끝난 뒤 마지막 합계를 내게 한다.
+		reporting, stop := context.WithCancel(context.WithoutCancel(ctx))
+		reported := make(chan struct{})
+		go func() {
+			defer close(reported)
+			e.observer.report(reporting, os.Stderr, time.Minute)
+		}()
+		defer func() {
+			stop()
+			<-reported
+		}()
+	}
+
+	results := make(chan error, len(tasks))
+	for _, task := range tasks {
+		go func() { results <- task() }()
+	}
+	var first error
+	for range tasks {
+		err := <-results
+		if err == nil && ctx.Err() == nil {
+			err = errServeStopped
+		}
+		cancel()
+		if first == nil {
+			first = err
+		}
+	}
+	return first
+}

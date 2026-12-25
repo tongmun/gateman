@@ -1,0 +1,12 @@
+# 아래 둘은 여기서 만들지 않는다. gateman 네임스페이스에 미리 있어야 파드가 뜬다.
+#   Secret    gateman-tongmun-tls     키 tls.crt, tls.key, ca.crt(원본 서비스의 신뢰 루트)
+#   ConfigMap gateman-tongmun-policy  키 tongmun.yaml(통문 OpenAPI 명세)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml

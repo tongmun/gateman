@@ -1,0 +1,23 @@
+# 통문 위임 인증을 쓰는 FrontMan은 통문 파드에서 오는 요청만 받는다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontman
+  namespace: frontman
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: frontman
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tongmun
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tongmun
+      ports:
+        - protocol: TCP
+          port: 8080

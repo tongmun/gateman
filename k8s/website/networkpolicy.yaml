@@ -1,0 +1,51 @@
+# 터널 파드에서 받아 DNS와 원본 웹앱으로만 나간다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateman-website
+  namespace: gateman
+  labels:
+    app.kubernetes.io/name: gateman
+    app.kubernetes.io/instance: website
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateman
+      app.kubernetes.io/instance: website
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateman
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tunnel
+      ports:
+        - protocol: TCP
+          port: 8444
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: site
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: site
+      ports:
+        - protocol: TCP
+          port: 8443

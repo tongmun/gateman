@@ -1,0 +1,56 @@
+# 터널 파드에서만 받고, DNS와 통문 파드로만 나간다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateman-tongmun
+  namespace: gateman
+  labels:
+    app.kubernetes.io/name: gateman
+    app.kubernetes.io/instance: tongmun
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateman
+      app.kubernetes.io/instance: tongmun
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateman
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tunnel
+      ports:
+        - protocol: TCP
+          port: 8444
+        - protocol: TCP
+          port: 8443
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 정책은 Service가 아닌 통문 파드의 포트에 적용된다.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tongmun
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tongmun
+      ports:
+        - protocol: TCP
+          port: 8443
+        - protocol: TCP
+          port: 8444

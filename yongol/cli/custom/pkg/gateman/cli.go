@@ -10,7 +10,10 @@ import (
 )
 
 // Funcs는 Tangdown에서 부르는 함수 목록이다.
-var Funcs = tm.Registry{"CheckRequest": {Fn: CheckRequest, Usage: "in:\n  input: string\nout:\n  result: any\n"}}
+var Funcs = tm.Registry{
+	"CheckRequest": {Fn: CheckRequest, Usage: "in:\n  input: string\nout:\n  result: any\n"},
+	"Serve":        {Fn: Serve},
+}
 
 // errInput은 입력의 내용이나 원래 오류를 담지 않는다.
 var errInput = errors.New("gateman: 합성 입력 형식 오류")
