@@ -23,7 +23,7 @@ var errReadinessServe = errors.New("gateman: 준비 확인 수신 실패")
 
 // requireGuard는 IP 방어 설정이 없는 통문 진입점의 기동을 막는다. 독립 웹사이트는 IP 방어 없이도 연다.
 func (e *servedEntry) requireGuard(guard *ipGuard) error {
-	if guard == nil && e.relay != "" {
+	if guard == nil && (e.relay != "" || e.private) {
 		return errServeConfig
 	}
 	return nil

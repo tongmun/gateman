@@ -72,7 +72,12 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 	if err != nil {
 		return err
 	}
-	guard, err := openIPGuard(run, serveConfigDir, serveTLSDir, e.site)
+	var guard *ipGuard
+	if e.private {
+		guard, err = openPrivateGuard(run, serveTLSDir, e.cert.Leaf, e.roots)
+	} else {
+		guard, err = openIPGuard(run, serveConfigDir, serveTLSDir, e.site)
+	}
 	if err != nil {
 		return err
 	}
@@ -103,7 +108,11 @@ func parseServeConfig(data []byte) (serveConfig, error) {
 			return serveConfig{}, errServeConfig
 		}
 	}
-	if c.policy != c.mode || !c.allowed() {
+	want := c.mode
+	if want == serveModePrivate {
+		want = serveModeTongmun
+	}
+	if c.policy != want || !c.allowed() {
 		return serveConfig{}, errServeConfig
 	}
 	return c, nil
@@ -111,7 +120,7 @@ func parseServeConfig(data []byte) (serveConfig, error) {
 
 func (c serveConfig) allowed() bool {
 	switch c.mode {
-	case serveModeTongmun:
+	case serveModeTongmun, serveModePrivate:
 		return c.host == serveTongmunHost && c.upstream == serveTongmunUpstream
 	case serveModeWebsite:
 		return c.host != serveTongmunHost && serveExternal(c.host) && serveWebsite(c.upstream)
@@ -140,6 +149,8 @@ func serveWebsite(upstream string) bool {
 
 // servedEntry는 검증을 마쳐 리스너만 열면 되는 진입점이다.
 type servedEntry struct {
+	private  bool
+	roots    *x509.CertPool
 	cert     tls.Certificate
 	handler  http.Handler
 	observer *entryObserver // handler가 관찰을 맡기는 집계. nil이면 보고하지 않는다.
@@ -165,7 +176,11 @@ func loadServe(configDir, tlsDir string) (*servedEntry, error) {
 	if err != nil {
 		return nil, err // 명세 내용이 없는 고정 오류다.
 	}
-	cert, roots, err := loadServeTLS(tlsDir, config.host)
+	serverName := config.host
+	if config.mode == serveModePrivate {
+		serverName = privateService
+	}
+	cert, roots, err := loadServeTLS(tlsDir, serverName)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +189,7 @@ func loadServe(configDir, tlsDir string) (*servedEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &servedEntry{cert: cert, handler: handler, observer: observer, site: config.host}
+	e := &servedEntry{private: config.mode == serveModePrivate, roots: roots, cert: cert, handler: handler, observer: observer, site: config.host}
 	if config.mode == serveModeTongmun {
 		e.relay = serveTongmunRelay
 	}
@@ -208,7 +223,7 @@ func serveProxy(c serveConfig, roots *x509.CertPool, e *entryObserver) (http.Han
 	if err != nil {
 		return nil, errServeConfig
 	}
-	tongmun, refuse, observe := c.mode == serveModeTongmun, proxyRefusal, e.observe
+	tongmun, refuse, observe := c.mode == serveModeTongmun || c.mode == serveModePrivate, proxyRefusal, e.observe
 	if tongmun {
 		// serveInspect가 명세 집행까지 통과시킨 요청만 observe에 닿는다.
 		refuse, observe = tongmunRefusal, e.observeEnforced
@@ -222,8 +237,16 @@ func serveProxy(c serveConfig, roots *x509.CertPool, e *entryObserver) (http.Han
 // 입력 검사 집계는 IP 방어가 상태를 바꾸기 전의 결과를 센다.
 func serveInspect(e *entryObserver, tongmun bool) func(*http.Request) (func(), int) {
 	small, large := make(chan struct{}, serveSmallBodies), make(chan struct{}, serveLargeBodies)
-	return func(r *http.Request) (func(), int) {
-		release := func() {}
+	return func(r *http.Request) (release func(), decision int) {
+		if g := e.guard; g != nil && g.audit != nil {
+			defer func() {
+				if g.audit(r.Context(), decision) != nil {
+					g.failed.Add(1)
+					decision = http.StatusServiceUnavailable
+				}
+			}()
+		}
+		release = func() {}
 		addr, status := e.guard.before(r)
 		if status != 0 {
 			return release, status
@@ -270,7 +293,7 @@ func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.
 		guard = e.observer.guard
 	}
 	var ready func(context.Context) bool
-	if guard != nil && e.relay != "" {
+	if guard != nil && (e.relay != "" || e.private) {
 		ready = guard.ready
 	}
 	return e.runGuarded(ctx, listen, guard, ready)

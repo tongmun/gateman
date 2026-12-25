@@ -66,6 +66,7 @@ func ipGuardSet(value any) (ipSetRef, bool) {
 
 // ipGuard는 신뢰 확인, 장부, 동기화를 요청 처리에 잇는다. nil이면 IP 방어를 쓰지 않는 진입점이다.
 type ipGuard struct {
+	audit      func(context.Context, int) error
 	harden     func(*tls.Config)
 	viewer     func(*http.Request) (netip.Addr, bool)
 	isBlocked  func(context.Context, netip.Addr) (bool, error)

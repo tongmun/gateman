@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateman-tongmun
+  namespace: gateman
+spec:
+  template:
+    spec:
+      containers:
+        - name: sync
+          $patch: delete
+        - name: gateman
+          env:
+            - name: AWS_EC2_METADATA_DISABLED
+              $patch: delete
+            - name: AWS_WEB_IDENTITY_TOKEN_FILE
+              $patch: delete
+            - name: AWS_ROLE_ARN
+              $patch: delete
+          ports:
+            - $patch: replace
+            - {name: https, containerPort: 8444, protocol: TCP}
+          volumeMounts:
+            - mountPath: /run/gateman/sync
+              $patch: delete
+            - mountPath: /run/gateman/identity
+              $patch: delete
+      volumes:
+        - name: sync
+          $patch: delete
+        - name: ssh
+          $patch: delete
+        - name: identity
+          $patch: delete
+        - name: config
+          projected:
+            sources:
+              - configMap:
+                  name: gateman-tongmun
+                  items: [{key: entry.json, path: entry.json}]
+              - configMap:
+                  name: gateman-tongmun-policy
+                  items: [{key: tongmun.yaml, path: tongmun.yaml}]
+        - name: tls
+          secret:
+            secretName: gateman-tongmun-tls
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+              - {key: verify-ca.crt, path: verify-ca.crt}
+              - {key: verify.crt, path: verify.crt}

@@ -4,19 +4,20 @@
 
 설정은 `/etc/gateman/entry.json` 에서 읽는다. 다음 네 키만 받는 엄격한 JSON이다.
 
-- `mode`: `tongmun` 또는 `website`
+- `mode`: `tongmun`, `private` 또는 `website`
 - `host`: 포트를 뺀 외부 DNS 이름
 - `upstream`: 요청을 전달할 고정 HTTPS URL
-- `policy`: `tongmun` 또는 `website`. `mode` 와 같아야 하며 `/etc/gateman/<policy>.yaml` 의 OpenAPI 명세를 읽는다.
+- `policy`: `tongmun` 또는 `website`. `private`에서는 `tongmun`이고 그 외에는 `mode`와 같아야 하며 `/etc/gateman/<policy>.yaml` 의 OpenAPI 명세를 읽는다.
 
 모드별 대상은 다음과 같다.
 
 - `tongmun`: `host` 는 `jw.tongmun.com`, `upstream` 은 `https://tongmun-https.tongmun.svc:8444` 로 고정한다.
 - `website`: 관리자가 정한 서비스로 전달한다. 합성 예제의 `host` 는 `site.example.invalid`, `upstream` 은 `https://site.site.svc:8443` 이다.
+- `private`: 통문과 같은 Host·목적지·입력 검사·계약을 사용한다. 서버 인증서 이름은 `gateman-tongmun.gateman.svc`다. 검증 전용 CA와 인증서 지문을 확인하고 직접 연결의 사설 IP만 사용한다. 전용 PostgreSQL 차단·감사 장부와 원본 TLS를 준비 검사한다. 바스티온·WAF와 8443은 사용하지 않는다.
 
-두 모드 모두 `:8444` 에서 외부 HTTPS를 받는다. `tongmun` 은 별도로 `:8443` 에서 받은 상호 TLS 연결을 종료하지 않고 암호화된 원문 그대로 `tongmun.tongmun.svc:8443` 에 넘긴다.
+세 모드 모두 `:8444` 에서 외부 HTTPS를 받는다. `tongmun` 은 별도로 `:8443` 에서 받은 상호 TLS 연결을 종료하지 않고 암호화된 원문 그대로 `tongmun.tongmun.svc:8443` 에 넘긴다.
 
-통문 모드의 8444에서만 HTTP/1.1 WebSocket 업그레이드를 전달한다.
+통문 및 비공개 모드의 8444에서만 HTTP/1.1 WebSocket 업그레이드를 전달한다.
 
 - `tongctl`은 쿼리·Origin·Cookie가 없는 `GET /ws`를 쓴다. Authorization은 Bearer 방식 한 줄만 받는다. 키는 `tmk1_` 뒤에 32바이트를 패딩 없는 base64url 43자 또는 소문자 16진수 64자로 인코딩한 형식이다. GateMan은 형식만 확인하고 실제 키와 권한은 통문이 확인한다.
 - 브라우저는 `GET /ws/{service}`와 동일 출처 Origin을 사용한다. 서비스 경로가 통문 명세에 개별 WSS 작업으로 선언된 경우만 허용한다. 기존 8443의 상호 TLS 인증은 이 경로와 독립적이다.
@@ -51,7 +52,7 @@ HTTPS 인증서와 키는 `/run/gateman/tls/tls.crt` 와 `/run/gateman/tls/tls.k
 
 ## 임시 IP 차단
 
-통문은 `/etc/gateman/ip.json`을 필수로 읽고 8444에 전용 바스티온 상호 TLS를 요구한다. 검증된 주소만 사이트별 PostgreSQL 장부에 대조한다. 차단 중에는 429를 반환하며 기한을 늘리지 않는다. 장부를 읽지 못하면 503을 반환한다. 입력 검사 뒤 `Admission`의 `IPViolation`으로 확정한 위반은 1분부터 배증하고, 바스티온에 동기화한다. `IPWAF`가 이번 기간을 32분 이상으로 판정하면 WAF 전용 목록에도 반영한다.
+공개 통문 모드는 `/etc/gateman/ip.json`을 필수로 읽고 8444에 전용 바스티온 상호 TLS를 요구한다. 검증된 주소만 사이트별 PostgreSQL 장부에 대조한다. 차단 중에는 429를 반환하며 기한을 늘리지 않는다. 장부를 읽지 못하면 503을 반환한다. 입력 검사 뒤 `Admission`의 `IPViolation`으로 확정한 위반은 1분부터 배증하고, 바스티온에 동기화한다. `IPWAF`가 이번 기간을 32분 이상으로 판정하면 WAF 전용 목록에도 반영한다.
 
 ## tangdown:주제
 

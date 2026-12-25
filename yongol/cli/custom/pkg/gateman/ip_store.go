@@ -132,7 +132,7 @@ func (s *ipStore) close() { s.pool.Close() }
 
 // blocked는 잠금 없이 현재 차단 여부만 읽는다.
 func (s *ipStore) blocked(ctx context.Context, ip netip.Addr) (bool, error) {
-	ip, err := ipStoreAddress(ip)
+	ip, err := s.address(ip)
 	if err != nil {
 		return false, err
 	}
@@ -154,7 +154,7 @@ func (s *ipStore) blocked(ctx context.Context, ip netip.Addr) (bool, error) {
 // violate는 확정된 위반을 기록한다. 새로 차단하면 참, 이미 차단 중이면 아무것도 바꾸지 않고 거짓이다.
 // 오류가 나도 기록이 끝났을 수 있다. 다시 호출해도 차단 중에는 단계가 오르지 않는다.
 func (s *ipStore) violate(ctx context.Context, ip netip.Addr) (bool, error) {
-	ip, err := ipStoreAddress(ip)
+	ip, err := s.address(ip)
 	if err != nil {
 		return false, err
 	}
@@ -245,7 +245,7 @@ func (s *ipStore) snapshot(ctx context.Context) (ipSnapshot, error) {
 // release는 승인할 때 본 목록의 revision으로 그 차단을 푼다. 그 뒤에 새로 만든 차단이면 거짓이다.
 // 위반 단계는 남으며, 지금을 만료 시각으로 삼아 초기화 대기를 센다.
 func (s *ipStore) release(ctx context.Context, ip netip.Addr, revision int64) (bool, error) {
-	ip, err := ipStoreAddress(ip)
+	ip, err := s.address(ip)
 	if err != nil {
 		return false, err
 	}

@@ -50,6 +50,13 @@ type ipTrust struct {
 // newIPTrust는 CA PEM, 인증서 DER의 SHA-256 지문, 접속자가 될 수 없는 중계 주소 범위를 검증한다.
 // 오류에는 입력값이나 원래 오류를 담지 않는다.
 func newIPTrust(caPEM []byte, fingerprint string, exclusions []string) (*ipTrust, error) {
+	t, err := pinnedClient(caPEM, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	return t.exclude(exclusions)
+}
+func pinnedClient(caPEM []byte, fingerprint string) (*ipTrust, error) {
 	t := &ipTrust{roots: x509.NewCertPool()}
 
 	// AppendCertsFromPEM은 잘못된 블록을 조용히 건너뛰므로 직접 읽는다.
@@ -76,6 +83,9 @@ func newIPTrust(caPEM []byte, fingerprint string, exclusions []string) (*ipTrust
 	}
 	copy(t.fingerprint[:], digest)
 
+	return t, nil
+}
+func (t *ipTrust) exclude(exclusions []string) (*ipTrust, error) {
 	if len(exclusions) == 0 {
 		return nil, errServeConfig
 	}

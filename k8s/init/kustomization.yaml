@@ -1,0 +1,61 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../tongmun
+
+# 승인된 실제 이미지와 통문 OpenAPI를 오프라인 빌드 사본에만 제공한다.
+configMapGenerator:
+  - name: gateman-tongmun-policy
+    namespace: gateman
+    files:
+      - tongmun.yaml
+    envs:
+      - image.env
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: gateman-tongmun-policy
+      fieldPath: data.gatemanImage
+    targets:
+      - select:
+          kind: Deployment
+          name: gateman-tongmun
+        fieldPaths:
+          - spec.template.spec.containers.[name=gateman].image
+replicas:
+  - name: gateman-tongmun
+    count: 1
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: gateman-tongmun
+    patch: |-
+      - op: replace
+        path: /data/entry.json
+        value: '{"mode":"private","host":"jw.tongmun.com","upstream":"https://tongmun-https.tongmun.svc:8444","policy":"tongmun"}'
+  - target:
+      kind: Service
+      name: gateman-tongmun
+    patch: |-
+      - op: replace
+        path: /spec/ports
+        value: [{name: https, protocol: TCP, port: 8444, targetPort: https}]
+  - target:
+      kind: NetworkPolicy
+      name: gateman-tongmun
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - namespaceSelector:
+                  matchLabels: {kubernetes.io/metadata.name: tongmun}
+                podSelector:
+                  matchLabels: {app.kubernetes.io/name: verify-bootstrap}
+            ports: [{protocol: TCP, port: 8444}]
+      - op: replace
+        path: /spec/egress/2/ports
+        value: [{protocol: TCP, port: 8444}]
+  - path: deployment.yaml
