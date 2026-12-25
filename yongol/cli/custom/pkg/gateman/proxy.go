@@ -26,7 +26,7 @@ const proxyDialTimeout = 10 * time.Second
 
 // proxyTrusted는 내부 중계기만 붙일 수 있는 헤더다. 밑줄을 붙임표로 바꾼 소문자 이름과 대조한다.
 var proxyTrusted = regexp.MustCompile(`^(` +
-	`(x-)?forwarded.*|x-tongmun.*|x-original.*|x-rewrite-url|x-envoy-.*|` +
+	`(x-)?forwarded.*|x-tongmun.*|x-gateman-.*|x-original.*|x-rewrite-url|x-envoy-.*|` +
 	`x-real-ip|true-client-ip|cf-connecting-ip(v6)?|x-cluster-client-ip|cloudfront-viewer-.*|` +
 	`client-cert.*|x-client-(ip|cert|verify|dn|subject|san|issuer|serial|fingerprint).*|(x-)?ssl-.*|x-amzn-mtls-.*|` +
 	`(x-)?remote-.*|x-user.*|x-auth-(request|user).*|x-authenticated.*|x-identity.*|impersonate-.*|` +

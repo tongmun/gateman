@@ -56,6 +56,7 @@ func TestReverseProxyForwards(t *testing.T) {
 		"X_Forwarded_Host", "X-Real-Ip", "X-Original-Url", "X-User-Id", "X-Auth-Request-Email",
 		"X-Remote-User", "Client-Cert", "X-Ssl-Client-Verify",
 		"CloudFront-Viewer-Address", "CloudFront_Viewer_Country",
+		"X-GateMan-Viewer-IP", "X_GateMan_Viewer_IP", "x-gateman_viewer-ip", "X-GATEMAN-PROOF",
 	}
 	var seen, meta *http.Request
 	var body string

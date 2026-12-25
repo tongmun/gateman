@@ -73,7 +73,9 @@ func (c *entryConn) Close() error {
 // 동시 연결은 relayLimit개까지 받는다.
 // ctx가 취소되면 업그레이드한 연결까지 바로 끊고, 실행 중인 핸들러가 모두 끝난 뒤 nil을 반환한다.
 // handler는 연결을 넘겨받았으면(Hijack) 다 쓸 때까지 반환하지 않아야 한다. ReverseProxy가 그렇다.
-func serveEntry(ctx context.Context, listener net.Listener, cert tls.Certificate, handler http.Handler) error {
+// secure는 연결을 받기 전에 TLS 설정을 차례로 보강한다.
+func serveEntry(ctx context.Context, listener net.Listener, cert tls.Certificate, handler http.Handler,
+	secure ...func(*tls.Config)) error {
 	defer listener.Close()
 	if len(cert.Certificate) == 0 || cert.PrivateKey == nil || handler == nil {
 		return errEntryConfig
@@ -110,6 +112,9 @@ func serveEntry(ctx context.Context, listener net.Listener, cert tls.Certificate
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
 			return context.WithValue(ctx, entryConnKey{}, conn)
 		},
+	}
+	for _, apply := range secure {
+		apply(server.TLSConfig)
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()

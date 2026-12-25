@@ -41,6 +41,10 @@ HTTPS 인증서와 키는 `/run/gateman/tls/tls.crt` 와 `/run/gateman/tls/tls.k
 | 지원하지 않는 형식 | 415 |
 | 내부 오류 | 503 |
 
+## 임시 IP 차단
+
+`/etc/gateman/ip.json`이 있을 때 8444에 전용 바스티온 상호 TLS를 요구한다. 검증된 주소만 사이트별 PostgreSQL 장부에 대조한다. 차단 중에는 429를 반환하며 기한을 늘리지 않는다. 장부를 읽지 못하면 503을 반환한다. 입력 검사 뒤 `Admission`의 `IPViolation`으로 확정한 위반은 1분부터 배증하고, 바스티온에 동기화한다. `IPWAF`가 이번 기간을 32분 이상으로 판정하면 WAF 전용 목록에도 반영한다.
+
 ## tangdown:주제
 
 - 이 문서는 `app` 의 `Serve` 이다

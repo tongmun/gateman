@@ -18,6 +18,7 @@ import (
 type entryObserver struct {
 	contract *contract // nil이면 계약 없는 서비스
 	anomaly  rule
+	guard    *ipGuard // 요청을 받기 전에만 정한다. nil이면 IP 방어를 하지 않는다.
 
 	mu        sync.Mutex
 	observed  uint64 // 진단에 실패한 요청까지 포함한 관찰 수
@@ -123,6 +124,7 @@ func (e *entryObserver) writeTotals(w io.Writer) {
 		" inspected=%d body_checked=%d body_skipped=%d inspection_errors=%d xss=%d sqli=%d html=%d blocked=%d\n",
 		observed, anomalies, failures,
 		t.inspected, t.checked, t.skipped, t.failed, t.xss, t.sqli, t.html, t.blocked)
+	e.guard.report(w)
 }
 
 // entryIssue는 경로, 메서드, 파라미터만 대조한다.

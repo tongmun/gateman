@@ -65,10 +65,19 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 	}
 	run, stop := signal.NotifyContext(parent, syscall.SIGTERM)
 	defer stop()
+	if handled, err := serveBastion(run, serveConfigDir, serveTLSDir); handled {
+		return err
+	}
 	e, err := loadServe(serveConfigDir, serveTLSDir)
 	if err != nil {
 		return err
 	}
+	guard, err := openIPGuard(run, serveConfigDir, serveTLSDir, e.site)
+	if err != nil {
+		return err
+	}
+	defer guard.close()
+	e.observer.guard = guard
 	return e.run(run, func(address string) (net.Listener, error) { return net.Listen("tcp", address) })
 }
 
@@ -132,6 +141,7 @@ type servedEntry struct {
 	handler  http.Handler
 	observer *entryObserver // handler가 관찰을 맡기는 집계. nil이면 보고하지 않는다.
 	relay    string         // 비어 있으면 원문 전달 리스너를 열지 않는다.
+	site     string         // 검증한 설정의 host. IP 방어의 사이트 구분에 쓴다.
 }
 
 // loadServe는 설정, 정책, 인증서를 모두 검증한다. 리스너는 열지 않는다.
@@ -161,7 +171,7 @@ func loadServe(configDir, tlsDir string) (*servedEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &servedEntry{cert: cert, handler: handler, observer: observer}
+	e := &servedEntry{cert: cert, handler: handler, observer: observer, site: config.host}
 	if config.mode == serveModeTongmun {
 		e.relay = serveTongmunRelay
 	}
@@ -204,12 +214,17 @@ func serveProxy(c serveConfig, roots *x509.CertPool, e *entryObserver) (http.Han
 
 // serveInspect는 요청을 검사해 집계하고, 본문 자리를 돌려주는 함수와 거절할 상태를 돌려준다. 상태 0은 통과다.
 // 검사한 본문은 전달이 끝날 때까지 메모리에 남으므로 자리도 그때까지 쥔다.
-// 자리를 기다리다 취소된 요청은 검사하지 않았으므로 세지 않는다.
+// 자리를 기다리다 취소된 요청은 검사하지 않았으므로 세지 않는다. IP 방어가 먼저 거절한 요청도 같다.
+// 입력 검사 집계는 IP 방어가 상태를 바꾸기 전의 결과를 센다.
 func serveInspect(e *entryObserver, tongmun bool) func(*http.Request) (func(), int) {
 	small, large := make(chan struct{}, serveSmallBodies), make(chan struct{}, serveLargeBodies)
 	return func(r *http.Request) (func(), int) {
-		allowHTML := e.contract.permittedHTML(r)
 		release := func() {}
+		addr, status := e.guard.before(r)
+		if status != 0 {
+			return release, status
+		}
+		allowHTML := e.contract.permittedHTML(r)
 		if slots := serveBodySlots(r, tongmun, small, large); slots != nil {
 			select {
 			case slots <- struct{}{}:
@@ -220,7 +235,7 @@ func serveInspect(e *entryObserver, tongmun bool) func(*http.Request) (func(), i
 		}
 		result := evaluateInjection(r, tongmun, allowHTML)
 		e.recordInjection(result)
-		return release, result.status
+		return release, e.guard.after(r.Context(), addr, result)
 	}
 }
 
@@ -248,7 +263,11 @@ func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.
 		return errServeListen
 	}
 	defer https.Close()
-	tasks := []func() error{func() error { return serveEntry(ctx, https, e.cert, e.handler) }}
+	var guard *ipGuard
+	if e.observer != nil {
+		guard = e.observer.guard
+	}
+	tasks := []func() error{func() error { return serveEntry(ctx, https, e.cert, e.handler, guard.secure) }}
 	if e.relay != "" {
 		raw, err := listen(serveRelayAddress)
 		if err != nil {
@@ -269,6 +288,18 @@ func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.
 		defer func() {
 			stop()
 			<-reported
+		}()
+	}
+	if guard != nil {
+		// 마지막 합계보다 먼저 끝나도록 보고 뒤에 등록한다.
+		guarded := make(chan struct{})
+		go func() {
+			defer close(guarded)
+			guard.run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-guarded
 		}()
 	}
 
