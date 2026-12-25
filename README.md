@@ -8,11 +8,39 @@
 | 통문 브라우저 | HTTPS 8444 | `tongmun-https.tongmun.svc:8444`로 TLS를 새로 연결한다. 브라우저 WSS는 같은 출처의 `/ws/{service}`만 허용한다. 로그인·세션·권한 판정은 통문이 한다. |
 | 독립 웹사이트 예제 | HTTPS 8444 | `site.example.invalid`에서 `site.site.svc:8443`으로 전달한다. 인증은 사이트가 한다. 프로토콜 전환은 허용하지 않는다. |
 
-브라우저 터널은 외부 Host를 보존해야 한다. GateMan은 TLS 1.3과 HTTP/1.1을 사용하며 원본의 서비스 DNS 이름과 인증서 발급자를 확인한다. 인증 쿠키와 Authorization은 고정 원본으로 전달하고, 내부 신원·전달자 헤더를 제거한다. 목적지가 다른 요청, 중계 순환, 허용하지 않은 업그레이드는 거절한다. 업로드와 응답은 스트리밍한다. 종료 신호를 받으면 열린 연결도 닫는다.
+브라우저 터널은 외부 Host를 보존해야 한다. GateMan은 TLS 1.3과 HTTP/1.1을 사용하며 원본의 서비스 DNS 이름과 인증서 발급자를 확인한다. 인증 쿠키와 Authorization은 고정 원본으로 전달하고, 내부 신원·전달자 헤더를 제거한다. 목적지가 다른 요청, 중계 순환, 허용하지 않은 업그레이드는 거절한다. 종료 신호를 받으면 열린 연결도 닫는다.
 
-HTTPS에서는 경로·메서드·노출 가능한 파라미터를 OpenAPI와 대조한다. Tangdown 이상 판정과 진단별 건수만 메모리에 집계하고 계약 위반으로 차단하지 않는다. 본문, 인증값, 웹소켓 프레임, 전용 mTLS 내부는 검사하지 않는다. 외부로 결과를 발행하거나 프록시 트래픽을 hacker에 보내지 않는다.
+## HTTPS 입력 방어
 
-매분과 정상 종료 시 표준 오류에 누적 집계를 한 줄 쓴다. `observed`는 원본으로 전달을 시도한 관찰 건수, `contract_anomalies`는 계약 이상 판정 건수, `decision_errors`는 판정 오류 건수다. 원본 전달 전에 거절한 요청은 집계에서 제외한다. 각 파드에서 독립적으로 세며 프로세스를 다시 시작하면 0부터 센다. 출력에는 세 정수와 고정된 항목명만 들어간다.
+`gateman serve`는 두 HTTPS 진입점에서 쿼리와 본문을 검사한다. 원본으로 전달하기 전에 [Tangdown 사안](yongol/cli/services/policy/Admission.md)으로 XSS·SQL 주입·HTML 태그를 판정한다. 개발용 실행 파일에서도 실제로 거절하며 운영으로 배포하지 않았다. IP 차단이나 hacker 분석으로 확대하지 않는다.
+
+| 검사 대상 | 처리 |
+|---|---|
+| 쿼리·URL 인코딩 폼 | 이름과 값을 각각 한 번 디코딩해 검사한다. |
+| UTF-8 JSON과 JSON 계열·일반 텍스트 | JSON의 키와 문자열 값, 일반 텍스트를 검사한다. 통과한 본문은 읽은 바이트 그대로 전달한다. |
+| 일반 본문 | 64 KiB까지 검사한다. 통문의 `/v1/` JSON은 기존 통문 계약에 따라 1 MiB까지 받는다. 길이 미상도 제한을 적용한다. |
+| 통문의 `PUT /v1/files/content` | 길이를 명시한 1바이트 이상 1 MiB 이하의 `application/octet-stream` 청크만 본문 검사를 생략하고 스트리밍한다. 쿼리는 검사한다. 독립 사이트의 같은 경로에는 이 예외가 없다. |
+| 검사 밖 | 헤더의 인증 정보, 응답, WebSocket 연결 후 프레임과 8443의 mTLS 암호문은 대상에서 제외한다. |
+
+일반 필드에 HTML 태그를 허용하지 않는다. 게시글 HTML은 서비스가 허용 목록에 따라 정제하고 스키마를 다시 검사할 때만 명세로 허용한다. 해당 서비스의 OpenAPI 3.1 작업에서 `requestBody.content.application/json.schema.properties` 아래의 직접 속성에 `type: string`과 `contentMediaType: text/html`을 함께 선언한다. 정확히 일치하는 JSON 속성값만 HTML과 XSS 판정에서 제외한다. SQL 주입 검사는 유지한다. `content`라는 이름에는 특별한 권한이 없다. 정제 여부를 GateMan이 실행 중 확인할 수 없으므로 원본 서비스의 정제 적용을 먼저 점검해야 한다.
+
+입력 위협은 403, 잘못된 입력은 400, 본문 크기 초과는 413, 지원하지 않는 매체나 압축은 415, 검사기 내부 오류는 503으로 거절한다. `a < b`, `a<b` 같은 단순 비교식은 허용한다. 태그로 읽힐 수 있는 복합식과 SQL을 설명하는 글 등 정상 문서도 탐지될 수 있다. 서비스의 출력 문맥별 이스케이프, 바인딩된 SQL 매개변수와 접근 권한 검사를 계속 적용한다.
+
+JSON은 중복 키를 거절하며 중첩 64단계와 문서 전체 키 10,000개까지 검사한다. 요청 본문 검사와 전송에는 작은 본문 64개와 대용량 통문 JSON 2개의 동시 처리 한도를 둔다. 자리가 날 때까지 기다린다. 크기를 이미 아는 업로드에서 서버의 조기 거절 응답을 먼저 받으려면 HTTP/1.1의 `Expect: 100-continue`를 쓸 수 있다. 전송 중 서버가 연결을 먼저 닫으면 클라이언트에는 전송 오류가 보일 수 있다.
+
+### 검사기와 집계
+
+[Coraza v3.9.0](https://github.com/corazawaf/coraza/releases/tag/v3.9.0)과 [OWASP CRS v4.32.0](https://github.com/coreruleset/coreruleset/releases/tag/v4.32.0)은 Apache-2.0이다. 두 위험군만 선별하고 기존 프록시의 버퍼 제한과 스트리밍 예외를 유지하기 위해 Coraza가 의존하는 [libinjection-go v0.3.7](https://github.com/corazawaf/libinjection-go/tree/v0.3.7)을 직접 호출한다. 전체 CRS의 변환·규칙·누적 점수는 적용하지 않는다. HTML 태그 판별은 Go의 [HTML 토크나이저](https://pkg.go.dev/golang.org/x/net/html)를 쓴다. 새 의존성의 BSD 고지는 [NOTICE](NOTICE)에 포함했다.
+
+매분과 정상 종료 때 진입점별 누계만 표준 오류로 쓴다. 요청 본문, 주소, 헤더, 매개변수 이름·값, 탐지 지문은 기록하지 않는다. 재시작하면 0부터 센다.
+
+- `inspected`는 입력 검사 시도, `body_checked`는 본문 검사 완료, `body_skipped`는 스트리밍 예외, `inspection_errors`는 입력 또는 내부 오류 건수다. 본문이 없는 요청은 검사 완료나 생략에 포함하지 않는다.
+- `xss`·`sqli`·`html`은 각 탐지 건수다. 한 요청에서 여러 항목이 성립할 수 있다. `blocked`는 입력 검사에서 실제로 전달을 거절한 요청 수이며 형식·크기·지원 범위·내부 오류도 포함한다. 앞선 Host·업그레이드 거절은 이 집계에 들어가지 않는다.
+- `observed`는 검사를 통과해 전달을 시도한 횟수다. 이때 경로·메서드·노출 가능한 파라미터를 OpenAPI와 대조한다. `contract_anomalies`는 계약 이상, `decision_errors`는 이 관찰의 판정 오류다. 계약 관찰만으로 차단하지 않는다.
+
+### 로컬 성능 확인
+
+생성한 `artifacts/backend`에서 `(ulimit -v 8000000; GOMAXPROCS=3 timeout 45 go test -run '^$' -bench 'BenchmarkEvaluateInjection$' -benchmem -benchtime=250ms ./pkg/gateman)`으로 재현할 수 있다. i7-14700K 한 번의 합성 측정에서 짧은 한국어 JSON은 약 7.5µs, 32KiB 문자열은 0.30ms, 1MiB보다 1바이트 작은 통문 JSON은 8.24ms가 걸렸다. 요청당 누적 할당량은 각각 약 9.9KB, 377KB, 11.4MB였다. 검사 함수만 측정한 값으로 전송 시간, 여러 요청의 동시 부하, 파드 최대 메모리 사용량은 측정 범위 밖이다.
 
 HTTPS와 전용 mTLS는 각각 동시 연결을 256개까지 수락한다. HTTPS는 웹소켓으로 전환한 연결도 포함한다. 헤더 한도 설정은 32KiB다. 업로드와 장기 연결 전체에 시간제한을 걸지 않으므로 연결이 모두 사용 중이면 다음 연결은 기다린다.
 

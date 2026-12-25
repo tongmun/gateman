@@ -211,8 +211,8 @@ func TestServeProxyMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		observed := 0
-		h, err := serveProxy(config, x509.NewCertPool(), func(*http.Request) { observed++ })
+		e := newEntryObserver(mustContract(t))
+		h, err := serveProxy(config, x509.NewCertPool(), e)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,8 +221,8 @@ func TestServeProxyMode(t *testing.T) {
 		r.Header.Del("Origin")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if w.Code != c.status || observed != 0 {
-			t.Errorf("%s: 상태 %d, 관찰 %d", config.mode, w.Code, observed)
+		if w.Code != c.status || e.observed != 0 {
+			t.Errorf("%s: 상태 %d, 관찰 %d", config.mode, w.Code, e.observed)
 		}
 
 		// 이미 취소한 요청은 관찰까지만 거치고 네트워크에 닿지 않는다.
@@ -232,9 +232,41 @@ func TestServeProxyMode(t *testing.T) {
 		r.Host = config.host
 		w = httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if w.Code != http.StatusBadGateway || observed != 1 {
-			t.Errorf("%s: 상태 %d, 관찰 %d", config.mode, w.Code, observed)
+		if w.Code != http.StatusBadGateway || e.observed != 1 {
+			t.Errorf("%s: 상태 %d, 관찰 %d", config.mode, w.Code, e.observed)
 		}
+	}
+}
+
+// 파일 경로라도 매개변수 없는 application/octet-stream만 본문 자리를 면제받는다.
+func TestServeFileSlotMedia(t *testing.T) {
+	small, large := make(chan struct{}, 1), make(chan struct{}, 1)
+	for _, c := range []struct {
+		name, media string
+		length      int64
+		tongmun     bool
+		want        chan struct{}
+	}{
+		{"파일", "application/octet-stream", 2, true, nil},
+		{"일반 JSON", "application/json", 2, true, small},
+		{"큰 JSON", "application/json", inspectBodyLimit + 1, true, large},
+		{"매개변수가 있는 파일", "application/octet-stream; charset=utf-8", 2, true, small},
+		{"매체 없음", "", 2, true, small},
+		{"웹사이트의 파일", "application/octet-stream", 2, false, small},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPut, "/v1/files/content", strings.NewReader("{}"))
+			r.ContentLength = c.length // 자리 선택은 본문을 읽지 않고 선언한 길이만 본다.
+			if c.media != "" {
+				r.Header.Set("Content-Type", c.media)
+			}
+			if !inspectFile(r) {
+				t.Fatal("파일 경로 조건에 맞지 않는 시험 요청")
+			}
+			if got := serveBodySlots(r, c.tongmun, small, large); got != c.want {
+				t.Errorf("자리 = %v, want %v (small %v, large %v)", got, c.want, small, large)
+			}
+		})
 	}
 }
 

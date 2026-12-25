@@ -28,6 +28,10 @@ const (
 	serveHTTPSAddress = ":8444"
 	serveRelayAddress = ":8443" // 통문의 상호 TLS 원문 전달 전용
 
+	// 파드의 메모리 상한 128MiB 안에서 동시에 메모리에 올릴 본문 수. 원문만 세면 최대 4MiB와 2MiB다.
+	serveSmallBodies = 64 // inspectBodyLimit까지
+	serveLargeBodies = 2  // 통문의 JSON, inspectTongmunLimit까지
+
 	serveModeTongmun = "tongmun"
 	serveModeWebsite = "website"
 
@@ -153,7 +157,7 @@ func loadServe(configDir, tlsDir string) (*servedEntry, error) {
 		return nil, err
 	}
 	observer := newEntryObserver(policy)
-	handler, err := serveProxy(config, roots, observer.observe)
+	handler, err := serveProxy(config, roots, observer)
 	if err != nil {
 		return nil, err
 	}
@@ -185,15 +189,53 @@ func loadServeTLS(dir, host string) (tls.Certificate, *x509.CertPool, error) {
 	return cert, roots, nil
 }
 
-func serveProxy(c serveConfig, roots *x509.CertPool, observe func(*http.Request)) (http.Handler, error) {
+// serveProxy는 두 모드 모두 넘기기 전에 입력을 검사하는 프록시를 만든다.
+func serveProxy(c serveConfig, roots *x509.CertPool, e *entryObserver) (http.Handler, error) {
 	upstream, err := url.Parse(c.upstream)
 	if err != nil {
 		return nil, errServeConfig
 	}
-	if c.mode == serveModeTongmun {
-		return tongmunProxy(c.host, upstream, roots, observe)
+	tongmun, refuse := c.mode == serveModeTongmun, proxyRefusal
+	if tongmun {
+		refuse = tongmunRefusal
 	}
-	return reverseProxy(c.host, upstream, roots, observe)
+	return fixedProxy(c.host, upstream, roots, e.observe, refuse, serveInspect(e, tongmun))
+}
+
+// serveInspect는 요청을 검사해 집계하고, 본문 자리를 돌려주는 함수와 거절할 상태를 돌려준다. 상태 0은 통과다.
+// 검사한 본문은 전달이 끝날 때까지 메모리에 남으므로 자리도 그때까지 쥔다.
+// 자리를 기다리다 취소된 요청은 검사하지 않았으므로 세지 않는다.
+func serveInspect(e *entryObserver, tongmun bool) func(*http.Request) (func(), int) {
+	small, large := make(chan struct{}, serveSmallBodies), make(chan struct{}, serveLargeBodies)
+	return func(r *http.Request) (func(), int) {
+		allowHTML := e.contract.permittedHTML(r)
+		release := func() {}
+		if slots := serveBodySlots(r, tongmun, small, large); slots != nil {
+			select {
+			case slots <- struct{}{}:
+				release = func() { <-slots }
+			case <-r.Context().Done():
+				return release, http.StatusServiceUnavailable
+			}
+		}
+		result := evaluateInjection(r, tongmun, allowHTML)
+		e.recordInjection(result)
+		return release, result.status
+	}
+}
+
+// serveBodySlots는 본문을 메모리에 올릴 자리를 고른다. 본문이 없거나 그대로 흘려보낼 파일이면 nil이다.
+// 큰 본문은 통문의 /v1/ JSON만 받지만, 검사기의 경로 판단과 어긋나지 않게 경로는 보지 않고 넓게 잡는다.
+func serveBodySlots(r *http.Request, tongmun bool, small, large chan struct{}) chan struct{} {
+	media, params := inspectMedia(r)
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 ||
+		(tongmun && media == "application/octet-stream" && len(params) == 0 && inspectFile(r)) {
+		return nil
+	}
+	if tongmun && media == "application/json" && (r.ContentLength < 0 || r.ContentLength > inspectBodyLimit) {
+		return large
+	}
+	return small
 }
 
 // run은 리스너를 모두 연 뒤 중계한다. 하나라도 끝나면 나머지도 멈추고, 정리가 끝난 뒤 첫 오류를 돌려준다.

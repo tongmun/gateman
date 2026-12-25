@@ -20,7 +20,29 @@
 
 사안마다 일반 규칙은 하나다. 예외 규칙은 그 일반 규칙만 무효로 한다.
 
+## 프록시 입력 탐지
+
+`XSS`, `SQLi`, `HTML` 은 `gateman serve` 의 프록시 경계에서만 쓴다. 위의 다섯 사안(`Admit`, `Limit`, `Review`, `Retry`, `Anomaly`)과 별개이며 서로의 근거로 쓰지 않는다. 합성 요청 검사인 `gateman check` 는 세 사안을 판정하지 않는다. 세 사안이 모두 성립하지 않아도 인증이나 권한을 확인했다는 뜻은 아니다.
+
+프록시는 다섯 사안의 값과 별도로 만든 `request` 에 다음 세 값만 참·거짓으로 적는다. 원문과 위치는 넣지 않는다.
+
+- `xss`: 검사한 문자열에서 XSS를 탐지했는지
+- `sqli`: 검사한 문자열에서 SQL 삽입을 탐지했는지
+- `html`: 검사한 문자열에서 HTML 태그를 탐지했는지
+
+일반 쿼리와 JSON·폼·텍스트 본문의 문자열을 검사한다. 본문은 64KiB까지, 통문의 `/v1/` JSON은 1MiB까지 받는다. 본문을 검사하지 않고 스트리밍하는 바이너리는 통문의 `PUT /v1/files/content` 하나뿐이며, `application/octet-stream` 1바이트~1MiB만 받는다.
+
+세 사안 중 하나라도 성립하면 원본 서비스에 전달하지 않고 403으로 거절한다. 다음 조건을 모두 충족하는 필드만 `HTML` 과 `XSS` 검사에서 제외한다. `SQLi` 에는 예외가 없다.
+
+- OpenAPI 3.1 명세의 `application/json` 요청 본문에 직접 선언한 최상위 필드다.
+- 필드에 `type: string` 과 `contentMediaType: text/html` 을 직접 선언했다.
+- 서비스가 그 값을 허용 목록(allowlist) 방식으로 정제한다. GateMan은 정제 여부를 확인하지 않으므로 정제하는 필드에만 선언한다.
+
+GateMan은 입력을 정제하거나 고치지 않는다. 통과한 요청의 쿼리와 본문은 원본 그대로 전달한다. 탐지 외의 거절은 잘못된 입력 400, 크기 초과 413, 지원하지 않는 형식 415, 내부 오류 503이다. 어떤 경우에도 입력 원문을 기록하지 않는다.
+
 ## 용골 OpenAPI 요청 계약
+
+아래 계약 관찰 기준은 입력 방어와 독립적이다. `gateman serve`는 관찰에 앞서 JSON 중복 키를 400으로, 지원하지 않는 압축 본문을 415로 거절한다. `gateman check`는 이 집행 단계를 실행하지 않는다.
 
 로컬 검사에서는 `compileContract`에 용골의 `yongol/cli/api/openapi.yaml` 내용 전체를 한 번 넘긴다. OpenAPI 3.1의 YAML과 JSON을 받는다. 컴파일이 실패하면 해당 명세를 적용하지 않는다. 응답과 문서의 설명문에서 요청 제약을 추론하지 않는다. 인증과 권한은 통문이 별도로 확인한다.
 
@@ -66,6 +88,9 @@
 - `안전 조회 확인` 은 {value: 맥락["request"]["safeRead"]} 를 기준으로 하는 `비교`.`IsTrue` 쓰는 규칙이다
 - `계약 위반 없음 미확인` 은 {value: 맥락["request"]["contractViolation"], target: false} 를 기준으로 하는 `비교`.`NotEquals` 쓰는 규칙이다
 - `계약 이상 없음 미확인` 은 {value: 맥락["request"]["contractAnomaly"], target: false} 를 기준으로 하는 `비교`.`NotEquals` 쓰는 규칙이다
+- `XSS 확인` 은 {value: 맥락["request"]["xss"]} 를 기준으로 하는 `비교`.`IsTrue` 쓰는 규칙이다
+- `SQLi 확인` 은 {value: 맥락["request"]["sqli"]} 를 기준으로 하는 `비교`.`IsTrue` 쓰는 규칙이다
+- `HTML 확인` 은 {value: 맥락["request"]["html"]} 를 기준으로 하는 `비교`.`IsTrue` 쓰는 규칙이다
 
 ## tangdown:사안
 
@@ -107,3 +132,9 @@
   7. `안전 조회 확인` 이면 `정상 미확인` 무효다
 - `Anomaly` 의 경우에
   1. `계약 이상 없음 미확인` 은 일반 규칙이다
+- `XSS` 의 경우에
+  1. `XSS 확인` 은 일반 규칙이다
+- `SQLi` 의 경우에
+  1. `SQLi 확인` 은 일반 규칙이다
+- `HTML` 의 경우에
+  1. `HTML 확인` 은 일반 규칙이다

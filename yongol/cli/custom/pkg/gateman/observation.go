@@ -24,6 +24,19 @@ type entryObserver struct {
 	issues    map[contractIssue]uint64
 	anomalies uint64 // 정책이 계약 이상으로 판정한 수
 	failures  uint64 // 계약 진단이나 정책 판정에 실패한 수
+	injection injectionTotals
+}
+
+// injectionTotals는 전달 전 입력 검사의 누계다. 전달을 시도한 요청만 세는 observed와 따로 센다.
+type injectionTotals struct {
+	inspected uint64 // 결과와 관계없이 검사를 마친 수
+	checked   uint64
+	skipped   uint64
+	failed    uint64
+	xss       uint64
+	sqli      uint64
+	html      uint64
+	blocked   uint64 // 탐지, 입력 오류, 내부 오류로 전달하지 않은 수
 }
 
 func newEntryObserver(c *contract) *entryObserver {
@@ -56,6 +69,35 @@ func (e *entryObserver) observe(r *http.Request) {
 	}
 }
 
+// recordInjection은 입력 검사 한 번의 결과를 센다. 한 요청에서 여러 종류가 탐지되면 종류마다 센다.
+func (e *entryObserver) recordInjection(i injectionResult) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t := &e.injection
+	t.inspected++
+	if i.checked {
+		t.checked++
+	}
+	if i.skipped {
+		t.skipped++
+	}
+	if i.failed {
+		t.failed++
+	}
+	if i.xss {
+		t.xss++
+	}
+	if i.sqli {
+		t.sqli++
+	}
+	if i.html {
+		t.html++
+	}
+	if i.status != 0 {
+		t.blocked++
+	}
+}
+
 // report는 interval마다, 그리고 ctx가 끝날 때 마지막으로 한 번 누적 집계를 한 줄씩 쓰고 돌아온다.
 // 고정된 키와 정수만 쓴다. 쓰기 오류는 무시하고 다음 주기에 다시 쓴다.
 func (e *entryObserver) report(ctx context.Context, w io.Writer, interval time.Duration) {
@@ -72,12 +114,15 @@ func (e *entryObserver) report(ctx context.Context, w io.Writer, interval time.D
 	}
 }
 
-// writeTotals는 값을 복사하고 잠금을 푼 뒤에 쓴다. 쓰기가 느려도 observe를 막지 않는다.
+// writeTotals는 값을 복사하고 잠금을 푼 뒤에 쓴다. 쓰기가 느려도 observe와 recordInjection을 막지 않는다.
 func (e *entryObserver) writeTotals(w io.Writer) {
 	e.mu.Lock()
-	observed, anomalies, failures := e.observed, e.anomalies, e.failures
+	observed, anomalies, failures, t := e.observed, e.anomalies, e.failures, e.injection
 	e.mu.Unlock()
-	fmt.Fprintf(w, "observed=%d contract_anomalies=%d decision_errors=%d\n", observed, anomalies, failures)
+	fmt.Fprintf(w, "observed=%d contract_anomalies=%d decision_errors=%d"+
+		" inspected=%d body_checked=%d body_skipped=%d inspection_errors=%d xss=%d sqli=%d html=%d blocked=%d\n",
+		observed, anomalies, failures,
+		t.inspected, t.checked, t.skipped, t.failed, t.xss, t.sqli, t.html, t.blocked)
 }
 
 // entryIssue는 경로, 메서드, 파라미터만 대조한다.

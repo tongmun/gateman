@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/big"
 	"mime"
 	"strings"
@@ -20,7 +21,14 @@ type bodyContract struct {
 	required bool
 	// media의 키는 소문자 매체 형식이다. 스키마가 없는 형식의 값은 nil이다.
 	media map[string]*jsonschema.Schema
+	// html은 HTML을 허용한 최상위 필드의 RFC 6901 포인터다. bodyHTMLMedia 본문에만 적용한다.
+	html map[string]bool
 }
+
+// bodyHTMLMedia는 HTML 필드를 선언할 수 있는 유일한 매체 형식이다.
+const bodyHTMLMedia = "application/json"
+
+var bodyPointer = strings.NewReplacer("~", "~0", "/", "~1")
 
 func compileBody(doc map[string]any, raw any) (*bodyContract, error) {
 	b := &bodyContract{}
@@ -48,6 +56,9 @@ func compileBody(doc map[string]any, raw any) (*bodyContract, error) {
 		if _, exists := b.media[media]; !ok || exists {
 			return nil, errBodyContract
 		}
+		if media == bodyHTMLMedia {
+			value, b.html = bodyHTML(value)
+		}
 		schema, err := compileBodyMedia(doc, value)
 		if err != nil {
 			return nil, err
@@ -55,6 +66,33 @@ func compileBody(doc map[string]any, raw any) (*bodyContract, error) {
 		b.media[media] = schema
 	}
 	return b, nil
+}
+
+// bodyHTML은 스키마의 properties에 직접 선언한 HTML 필드를 모으고, 그 선언만 뺀 사본을 돌려준다.
+// 참조나 조합 안, 중첩 속성 등 다른 자리의 contentMediaType은 남겨 두어 compileSchema가 거절하게 한다.
+func bodyHTML(raw any) (any, map[string]bool) {
+	object, _ := raw.(map[string]any)
+	schema, _ := object["schema"].(map[string]any)
+	properties, _ := schema["properties"].(map[string]any)
+	pointers := map[string]bool{}
+	fields := maps.Clone(properties)
+	for name, value := range properties {
+		property, _ := value.(map[string]any)
+		if property["type"] != "string" || property["contentMediaType"] != "text/html" {
+			continue
+		}
+		field := maps.Clone(property)
+		delete(field, "contentMediaType")
+		fields[name] = field
+		pointers["/"+bodyPointer.Replace(name)] = true
+	}
+	if len(pointers) == 0 {
+		return raw, nil
+	}
+	object, schema = maps.Clone(object), maps.Clone(schema)
+	schema["properties"] = fields
+	object["schema"] = schema
+	return object, pointers
 }
 
 func compileBodyMedia(doc map[string]any, raw any) (*jsonschema.Schema, error) {

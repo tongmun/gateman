@@ -50,18 +50,20 @@ func proxyName(name string) string {
 // observe는 넘기기 직전에 본문과 인증정보를 뺀 요청 사본을 받는다. 거절한 요청은 받지 않는다.
 // 프로토콜 업그레이드는 모두 거절한다.
 func reverseProxy(host string, upstream *url.URL, roots *x509.CertPool, observe func(*http.Request)) (http.Handler, error) {
-	return fixedProxy(host, upstream, roots, observe, proxyRefusal)
+	return fixedProxy(host, upstream, roots, observe, proxyRefusal, nil)
 }
 
 // tongmunProxy는 reverseProxy에 통문의 브라우저 알림 WebSocket만 더 허용한다.
 // 쿠키와 서비스 권한은 통문이 검사한다.
 func tongmunProxy(host string, upstream *url.URL, roots *x509.CertPool, observe func(*http.Request)) (http.Handler, error) {
-	return fixedProxy(host, upstream, roots, observe, tongmunRefusal)
+	return fixedProxy(host, upstream, roots, observe, tongmunRefusal, nil)
 }
 
-// fixedProxy는 두 프록시가 함께 쓰는 구성이다. refuse가 0을 돌려준 요청만 넘긴다.
+// fixedProxy는 두 프록시가 함께 쓰는 구성이다. refuse와 inspect가 모두 0을 돌려준 요청만 넘긴다.
+// inspect는 refuse를 통과한 요청을 검사한다. 돌려준 함수는 거절이나 전달이 끝난 뒤 한 번 부른다.
+// inspect가 nil이면 검사하지 않으므로 실제 진입점은 반드시 serveProxy로 만든다.
 func fixedProxy(host string, upstream *url.URL, roots *x509.CertPool, observe func(*http.Request),
-	refuse func(string, *http.Request) int) (http.Handler, error) {
+	refuse func(string, *http.Request) int, inspect func(*http.Request) (func(), int)) (http.Handler, error) {
 	if host == "" || upstream == nil || roots == nil || observe == nil ||
 		upstream.Scheme != "https" || upstream.Hostname() == "" || upstream.User != nil || upstream.Opaque != "" ||
 		(upstream.Path != "" && upstream.Path != "/") || upstream.RawQuery != "" || upstream.ForceQuery ||
@@ -111,6 +113,14 @@ func fixedProxy(host string, upstream *url.URL, roots *x509.CertPool, observe fu
 		if status := refuse(host, r); status != 0 {
 			w.WriteHeader(status)
 			return
+		}
+		if inspect != nil {
+			release, status := inspect(r)
+			defer release() // ReverseProxy가 panic으로 연결을 끊을 때도 돌려준다.
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 		}
 		proxy.ServeHTTP(w, r)
 	}), nil

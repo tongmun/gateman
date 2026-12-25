@@ -267,6 +267,7 @@ func TestEntryReportLines(t *testing.T) {
 
 		e.anomaly = func(tm.Context, tm.Backing) (float64, any) { return 1, errors.New("synthetic") }
 		send("/missing?token=synthetic")
+		e.recordInjection(injectionResult{checked: true, sqli: true, status: http.StatusForbidden})
 		cancel()
 		synctest.Wait() // 가짜 시계는 흐르지 않으므로 다음 주기를 기다리면 끝나지 않는다.
 		select {
@@ -275,14 +276,55 @@ func TestEntryReportLines(t *testing.T) {
 			t.Fatal("취소 즉시 끝나지 않았다")
 		}
 		want := []string{
-			"observed=2 contract_anomalies=1 decision_errors=1\n",
-			"observed=2 contract_anomalies=1 decision_errors=1\n",
-			"observed=3 contract_anomalies=1 decision_errors=2\n",
+			"observed=2 contract_anomalies=1 decision_errors=1 inspected=0 body_checked=0 body_skipped=0 inspection_errors=0 xss=0 sqli=0 html=0 blocked=0\n",
+			"observed=2 contract_anomalies=1 decision_errors=1 inspected=0 body_checked=0 body_skipped=0 inspection_errors=0 xss=0 sqli=0 html=0 blocked=0\n",
+			"observed=3 contract_anomalies=1 decision_errors=2 inspected=1 body_checked=1 body_skipped=0 inspection_errors=0 xss=0 sqli=1 html=0 blocked=1\n",
 		}
 		if !slices.Equal(w.writes, want) {
 			t.Errorf("출력 = %q, 기대 = %q", w.writes, want)
 		}
 	})
+}
+
+// 검사 결과는 종류별로 따로 세고, 전달을 시도한 요청의 집계는 건드리지 않아야 한다.
+func TestEntryRecordInjection(t *testing.T) {
+	const forwarded = "observed=0 contract_anomalies=0 decision_errors=0 "
+	for _, tc := range []struct {
+		name   string
+		result injectionResult
+		want   string
+	}{
+		{"본문 검사 통과", injectionResult{checked: true},
+			"inspected=1 body_checked=1 body_skipped=0 inspection_errors=0 xss=0 sqli=0 html=0 blocked=0\n"},
+		{"본문 제외 통과", injectionResult{skipped: true},
+			"inspected=1 body_checked=0 body_skipped=1 inspection_errors=0 xss=0 sqli=0 html=0 blocked=0\n"},
+		{"XSS", injectionResult{checked: true, xss: true, status: http.StatusForbidden},
+			"inspected=1 body_checked=1 body_skipped=0 inspection_errors=0 xss=1 sqli=0 html=0 blocked=1\n"},
+		{"SQL Injection", injectionResult{checked: true, sqli: true, status: http.StatusForbidden},
+			"inspected=1 body_checked=1 body_skipped=0 inspection_errors=0 xss=0 sqli=1 html=0 blocked=1\n"},
+		{"HTML", injectionResult{checked: true, html: true, status: http.StatusForbidden},
+			"inspected=1 body_checked=1 body_skipped=0 inspection_errors=0 xss=0 sqli=0 html=1 blocked=1\n"},
+		{"여러 종류", injectionResult{checked: true, xss: true, sqli: true, html: true, status: http.StatusForbidden},
+			"inspected=1 body_checked=1 body_skipped=0 inspection_errors=0 xss=1 sqli=1 html=1 blocked=1\n"},
+		{"형식 오류", injectionResult{failed: true, status: http.StatusBadRequest},
+			"inspected=1 body_checked=0 body_skipped=0 inspection_errors=1 xss=0 sqli=0 html=0 blocked=1\n"},
+		{"크기 초과", injectionResult{failed: true, status: http.StatusRequestEntityTooLarge},
+			"inspected=1 body_checked=0 body_skipped=0 inspection_errors=1 xss=0 sqli=0 html=0 blocked=1\n"},
+		{"매체 형식 오류", injectionResult{failed: true, status: http.StatusUnsupportedMediaType},
+			"inspected=1 body_checked=0 body_skipped=0 inspection_errors=1 xss=0 sqli=0 html=0 blocked=1\n"},
+		{"내부 오류", injectionResult{failed: true, status: http.StatusServiceUnavailable},
+			"inspected=1 body_checked=0 body_skipped=0 inspection_errors=1 xss=0 sqli=0 html=0 blocked=1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEntryObserver(nil)
+			e.recordInjection(tc.result)
+			var out bytes.Buffer
+			e.writeTotals(&out)
+			if got, want := out.String(), forwarded+tc.want; got != want {
+				t.Errorf("출력 = %q, 기대 = %q", got, want)
+			}
+		})
+	}
 }
 
 // 관찰과 출력이 겹쳐도 누계가 줄지 않고 마지막 줄에 모두 반영되어야 한다. 경합 검사(-race)와 함께 쓴다.
@@ -302,6 +344,9 @@ func TestEntryReportConcurrent(t *testing.T) {
 			for range 200 {
 				e.observe(entryTestMeta("GET", "/documents/summary", nil))
 				e.observe(entryTestMeta("GET", "/missing", nil))
+				e.recordInjection(injectionResult{checked: true, xss: true, sqli: true, html: true, status: http.StatusForbidden})
+				e.recordInjection(injectionResult{skipped: true})
+				e.recordInjection(injectionResult{failed: true, status: http.StatusServiceUnavailable})
 			}
 		})
 	}
@@ -309,20 +354,30 @@ func TestEntryReportConcurrent(t *testing.T) {
 	cancel()
 	<-done
 
-	const format = "observed=%d contract_anomalies=%d decision_errors=%d\n"
-	var last uint64
+	const format = "observed=%d contract_anomalies=%d decision_errors=%d" +
+		" inspected=%d body_checked=%d body_skipped=%d inspection_errors=%d xss=%d sqli=%d html=%d blocked=%d\n"
+	var last, lastInspected uint64
 	for _, line := range w.writes {
 		var observed, anomalies, failures uint64
-		if _, err := fmt.Sscanf(line, format, &observed, &anomalies, &failures); err != nil ||
-			line != fmt.Sprintf(format, observed, anomalies, failures) {
+		var inspected, checked, skipped, failed, xss, sqli, html, blocked uint64
+		if _, err := fmt.Sscanf(line, format, &observed, &anomalies, &failures,
+			&inspected, &checked, &skipped, &failed, &xss, &sqli, &html, &blocked); err != nil ||
+			line != fmt.Sprintf(format, observed, anomalies, failures,
+				inspected, checked, skipped, failed, xss, sqli, html, blocked) {
 			t.Fatalf("형식이 다른 줄 %q", line)
 		}
 		if observed < last || anomalies > observed || failures != 0 {
 			t.Errorf("집계가 어긋난 줄 %q, 직전 누계 %d", line, last)
 		}
-		last = observed
+		// 한 결과의 값들은 한 줄에 함께 반영되어야 한다.
+		if inspected < lastInspected || inspected != checked+skipped+failed || blocked != checked+failed ||
+			xss != checked || sqli != checked || html != checked {
+			t.Errorf("검사 집계가 어긋난 줄 %q, 직전 누계 %d", line, lastInspected)
+		}
+		last, lastInspected = observed, inspected
 	}
-	if got, want := w.writes[len(w.writes)-1], fmt.Sprintf(format, 3200, 1600, 0); got != want {
+	if got, want := w.writes[len(w.writes)-1], fmt.Sprintf(format, 3200, 1600, 0,
+		4800, 1600, 1600, 1600, 1600, 1600, 1600, 3200); got != want {
 		t.Errorf("마지막 줄 = %q, 기대 = %q", got, want)
 	}
 }

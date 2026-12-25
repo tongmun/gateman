@@ -18,6 +18,24 @@
 
 HTTPS 인증서와 키는 `/run/gateman/tls/tls.crt` 와 `/run/gateman/tls/tls.key` 에서 읽는다. 같은 폴더의 `ca.crt` 는 원본 서비스를 검증할 신뢰 루트다.
 
+## 전달 전 입력 검사
+
+외부 HTTPS로 받은 요청은 전달하기 전에 일반 쿼리와 JSON·폼·텍스트 본문을 검사한다. XSS, SQL 삽입, HTML 태그는 기본으로 거부하며 `policy` 의 `Admission` 에 있는 `XSS`, `SQLi`, `HTML` 사안으로 판정한다. `:8443` 에서 암호화된 채로 넘기는 상호 TLS 연결은 내용을 볼 수 없어 검사하지 않는다.
+
+- HTML 필드: 서비스가 허용 목록(allowlist) 방식으로 정제하는 필드만 명세에 선언한다. OpenAPI 3.1의 `application/json` 본문에 직접 선언한 최상위 필드이고 `type: string` 과 `contentMediaType: text/html` 을 직접 적은 경우에만 HTML과 XSS 검사에서 제외한다. SQL 삽입 검사에는 예외가 없다.
+- 본문 크기: 64KiB까지 받는다. 통문의 `/v1/` JSON은 1MiB까지 받는다.
+- 바이너리: 통문의 `PUT /v1/files/content` 에 보낸 `application/octet-stream` 1바이트~1MiB만 본문을 검사하지 않고 스트리밍한다.
+- 전달: 통과한 쿼리와 본문은 정제하거나 고치지 않고 원본 그대로 넘긴다.
+- 기록: 입력 원문은 남기지 않는다.
+
+| 거절 사유 | 상태 코드 |
+|---|---|
+| XSS, SQL 삽입, HTML 태그 탐지 | 403 |
+| 잘못된 입력 | 400 |
+| 크기 초과 | 413 |
+| 지원하지 않는 형식 | 415 |
+| 내부 오류 | 503 |
+
 ## tangdown:주제
 
 - 이 문서는 `app` 의 `Serve` 이다
