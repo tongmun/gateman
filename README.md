@@ -1,5 +1,7 @@
 # GateMan
 
+![버전 v0.1.0](https://img.shields.io/badge/version-v0.1.0-444444) [![통문 설치판 v0.0.1](https://img.shields.io/badge/tongctl-v0.0.1-222222)](https://github.com/tongmun/tongctl/releases/tag/v0.0.1)
+
 `gateman serve`는 외부 진입점 하나를 맡는 역방향 프록시다. [실행 업무](yongol/cli/services/app/Serve.md)에서 설정과 인증서 경로를 확인할 수 있다. 진입점마다 같은 이미지로 별도의 Deployment를 만들고 운영 승인을 받은 뒤 파드 한 개로 시작한다. 통문용 기본 배포는 파드가 0개다. 설정과 OpenAPI 정책, 인증서는 시작할 때 읽으므로 교체한 뒤에는 파드를 다시 시작해야 한다.
 
 | 진입점 | 외부 연결 | 고정 대상과 인증 |
