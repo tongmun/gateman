@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 )
 
 // entryObserver는 진입점 하나에서 넘긴 요청의 계약 진단을 센다. 횟수만 남기고 요청 내용은 보관하지 않는다.
-// 인증·권한과 본문은 보지 않으므로 contractOK도 요청 전체가 계약에 맞는다는 뜻은 아니다.
+// 인증·권한은 보지 않는다. observe는 본문도 보지 않으므로 그 contractOK는 요청 전체가 계약에 맞는다는 뜻이 아니다.
 type entryObserver struct {
 	contract *contract // nil이면 계약 없는 서비스
 	anomaly  rule
@@ -26,7 +27,17 @@ type entryObserver struct {
 	anomalies uint64 // 정책이 계약 이상으로 판정한 수
 	failures  uint64 // 계약 진단이나 정책 판정에 실패한 수
 	injection injectionTotals
+	denials   denialTotals
 }
+
+// denialReasons는 계약 집행 거절을 나누어 세는 고정 범주다. 출력 순서도 이 순서를 따른다.
+var denialReasons = [...]contractIssue{
+	contractRoute, contractMethod, contractPath, contractQuery, contractHeader,
+	contractBody, contractMedia, contractAmbiguous, contractExtra, contractUnsupported,
+}
+
+// denialTotals는 denialReasons 순서의 거절 누계다. 마지막 칸은 고정 범주에 없는 값이다.
+type denialTotals [len(denialReasons) + 1]uint64
 
 // injectionTotals는 전달 전 입력 검사의 누계다. 전달을 시도한 요청만 세는 observed와 따로 센다.
 type injectionTotals struct {
@@ -56,7 +67,17 @@ func (e *entryObserver) observe(r *http.Request) {
 			e.failures++
 		}
 	}()
-	issue := entryIssue(e.contract, r)
+	e.recordForwarded(entryIssue(e.contract, r))
+}
+
+// observeEnforced는 enforceContract가 원본 요청을 contractOK로 판정한 뒤에만 넘기는 통문 경로의 observe다.
+// 관측 메타에는 인증정보 파라미터가 빠져 있어 다시 진단하지 않고, 이미 확인한 결과를 센다.
+func (e *entryObserver) observeEnforced(*http.Request) {
+	e.recordForwarded(contractOK)
+}
+
+// recordForwarded는 넘기는 요청 하나의 계약 진단과 정책 판정을 센다.
+func (e *entryObserver) recordForwarded(issue contractIssue) {
 	anomaly, err := entryAnomaly(e.anomaly, issue)
 
 	e.mu.Lock()
@@ -99,7 +120,20 @@ func (e *entryObserver) recordInjection(i injectionResult) {
 	}
 }
 
-// report는 interval마다, 그리고 ctx가 끝날 때 마지막으로 한 번 누적 집계를 한 줄씩 쓰고 돌아온다.
+// recordContractDenial은 통문 명세 집행이 계약 위반으로 요청을 거절할 때 한 번 부른다.
+// 전달한 요청의 관찰(observed, issues, anomalies)과 입력 검사의 누계는 바꾸지 않는다.
+// 고정 범주에 없는 값은 내용을 남기지 않고 마지막 칸에 센다.
+func (e *entryObserver) recordContractDenial(issue contractIssue) {
+	i := slices.Index(denialReasons[:], issue)
+	if i < 0 {
+		i = len(denialReasons)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.denials[i]++
+}
+
+// report는 interval마다, 그리고 ctx가 끝날 때 마지막으로 한 번 누적 집계를 쓰고 돌아온다.
 // 고정된 키와 정수만 쓴다. 쓰기 오류는 무시하고 다음 주기에 다시 쓴다.
 func (e *entryObserver) report(ctx context.Context, w io.Writer, interval time.Duration) {
 	ticker := time.NewTicker(interval)
@@ -115,16 +149,35 @@ func (e *entryObserver) report(ctx context.Context, w io.Writer, interval time.D
 	}
 }
 
-// writeTotals는 값을 복사하고 잠금을 푼 뒤에 쓴다. 쓰기가 느려도 observe와 recordInjection을 막지 않는다.
+// writeTotals는 값을 복사하고 잠금을 푼 뒤에 쓴다. 쓰기가 느려도 집계를 막지 않는다.
+// 계약 집행 거절은 한 건이라도 있을 때만 별도 한 줄로 쓴다.
 func (e *entryObserver) writeTotals(w io.Writer) {
 	e.mu.Lock()
-	observed, anomalies, failures, t := e.observed, e.anomalies, e.failures, e.injection
+	observed, anomalies, failures, t, denials := e.observed, e.anomalies, e.failures, e.injection, e.denials
 	e.mu.Unlock()
 	fmt.Fprintf(w, "observed=%d contract_anomalies=%d decision_errors=%d"+
 		" inspected=%d body_checked=%d body_skipped=%d inspection_errors=%d xss=%d sqli=%d html=%d blocked=%d\n",
 		observed, anomalies, failures,
 		t.inspected, t.checked, t.skipped, t.failed, t.xss, t.sqli, t.html, t.blocked)
+	denials.write(w)
 	e.guard.report(w)
+}
+
+// write는 거절 총수와 범주별 누계를 한 번에 쓴다. 거절이 없으면 쓰지 않는다.
+func (t denialTotals) write(w io.Writer) {
+	var total uint64
+	var reasons []byte
+	for i, count := range t {
+		name := "other"
+		if i < len(denialReasons) {
+			name = string(denialReasons[i])
+		}
+		total += count
+		reasons = fmt.Appendf(reasons, " denied_%s=%d", name, count)
+	}
+	if total != 0 {
+		fmt.Fprintf(w, "contract_denied=%d%s\n", total, reasons)
+	}
 }
 
 // entryIssue는 경로, 메서드, 파라미터만 대조한다.

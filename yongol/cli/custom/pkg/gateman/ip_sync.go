@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	ipSyncInterval   = time.Second      // 만료와 다른 파드의 갱신을 확인하는 주기이자 WAF 호출의 최소 간격
-	ipSyncRefresh    = time.Minute      // 목록이 같아도 원격 유실에 대비해 다시 맞추는 주기
-	ipSyncMaxBackoff = 16 * time.Second // 실패 뒤 1초부터 두 배씩 늘리는 대기의 상한
+	ipSyncInterval   = time.Second       // 만료와 다른 파드의 갱신을 확인하는 주기이자 WAF 호출의 최소 간격
+	ipSyncRefresh    = time.Minute       // 목록이 같아도 원격 유실에 대비해 다시 맞추는 주기
+	ipSyncStale      = 3 * ipSyncRefresh // 마지막 성공이 이만큼 지나면 준비되지 않은 것으로 본다.
+	ipSyncMaxBackoff = 16 * time.Second  // 실패 뒤 1초부터 두 배씩 늘리는 대기의 상한
 
 	ipSyncBastionTimeout = 5 * time.Second
 	ipSyncWAFTimeout     = 15 * time.Second
@@ -48,6 +49,15 @@ type ipSync struct {
 type ipSyncLane struct {
 	signal     chan struct{} // 크기 1. 몰린 신호는 하나로 합친다.
 	ok, errors atomic.Uint64
+
+	last               atomic.Pointer[time.Time] // 마지막 ipSyncDone의 시각. nil이면 성공한 적이 없다.
+	stalled, recovered atomic.Uint64             // 장기 실패로 바뀐 수와 거기서 복구한 수
+}
+
+// fresh는 한 번 이상 성공했고 마지막 성공이 ipSyncStale보다 최근인지 본다.
+func (l *ipSyncLane) fresh() bool {
+	at := l.last.Load()
+	return at != nil && time.Since(*at) < ipSyncStale
 }
 
 // newIPSync는 두 대상이 모두 read를 쓰게 한다. Bastion의 조회를 나누려면 run 전에 list를 바꾼다.
@@ -89,10 +99,20 @@ func (s *ipSync) totals() (bastionOK, bastionErrors, wafOK, wafErrors uint64) {
 	return s.bastion.ok.Load(), s.bastion.errors.Load(), s.waf.ok.Load(), s.waf.errors.Load()
 }
 
+// ready는 Bastion의 응답 확인과 WAF의 IPv4·IPv6 반영이 모두 최근에 성공했는지 본다. WAF가 없으면 거짓이다.
+func (s *ipSync) ready() bool { return s.bastion.fresh() && s.waf.fresh() }
+
+// alarms는 대상마다 장기 실패로 바뀐 수와 복구한 수를 돌려준다. 실패가 이어지는 동안 다시 세지 않는다.
+func (s *ipSync) alarms() (bastionStalled, bastionRecovered, wafStalled, wafRecovered uint64) {
+	return s.bastion.stalled.Load(), s.bastion.recovered.Load(), s.waf.stalled.Load(), s.waf.recovered.Load()
+}
+
 // run은 step을 매초, 그리고 신호가 오면 바로 부른다. paced이면 보낸 뒤 1초 동안 신호로 앞당기지 않는다.
 // 실패한 뒤의 대기도 신호로 앞당기지 않는다. 그동안 온 신호는 남아 있다가 대기가 끝난 뒤 처리된다.
+// ipSyncIdle은 원격을 확인하지 않았으므로 성공 시각을 바꾸지 않는다.
 func (l *ipSyncLane) run(ctx context.Context, timeout time.Duration, paced bool, step func(context.Context) ipSyncResult) {
 	var backoff time.Duration
+	since, stalled := time.Now(), false // 성공한 적이 없으면 시작 시각부터 장기 실패를 잰다.
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithTimeout(ctx, timeout)
 		result := step(attempt)
@@ -104,12 +124,23 @@ func (l *ipSyncLane) run(ctx context.Context, timeout time.Duration, paced bool,
 				return
 			}
 			l.errors.Add(1)
+			if !stalled && time.Since(since) >= ipSyncStale {
+				stalled = true
+				l.stalled.Add(1)
+			}
 			backoff = min(max(2*backoff, ipSyncInterval), ipSyncMaxBackoff)
 			wait, signal = backoff, nil
 		} else {
 			backoff = 0
 			if result == ipSyncDone {
+				now := time.Now()
+				since = now
+				l.last.Store(&now)
 				l.ok.Add(1)
+				if stalled {
+					stalled = false
+					l.recovered.Add(1)
+				}
 				if paced {
 					signal = nil
 				}

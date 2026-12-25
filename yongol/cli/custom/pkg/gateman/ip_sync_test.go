@@ -397,6 +397,101 @@ func TestIPSyncBackoff(t *testing.T) {
 	})
 }
 
+func checkIPSyncReady(t *testing.T, s *ipSync, step string, ready bool, want [4]uint64) {
+	t.Helper()
+	var got [4]uint64
+	got[0], got[1], got[2], got[3] = s.alarms()
+	if now := s.ready(); now != ready || got != want {
+		t.Fatalf("%s: 준비 %t, 장기 실패와 복구 %v; 기대 %t, %v", step, now, got, ready, want)
+	}
+}
+
+// 보내지 않은 확인은 성공 시각을 바꾸지 않는다.
+func TestIPSyncIdleKeepsLast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newIPSync("", nil, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first := true
+		go s.bastion.run(ctx, ipSyncBastionTimeout, false, func(context.Context) ipSyncResult {
+			if first {
+				first = false
+				return ipSyncDone
+			}
+			return ipSyncIdle
+		})
+		synctest.Wait()
+		if !s.bastion.fresh() || s.ready() {
+			t.Fatal("한쪽만 성공했을 때의 판정이 다름")
+		}
+		time.Sleep(ipSyncStale - time.Millisecond)
+		synctest.Wait()
+		if !s.bastion.fresh() {
+			t.Fatal("3분이 되기 전에 오래된 것으로 봄")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if s.bastion.fresh() {
+			t.Fatal("보내지 않은 확인을 성공으로 봄")
+		}
+	})
+}
+
+// 한쪽만 오래 실패해도 준비되지 않고, 복구하면 저절로 준비된다. 전환은 한 번씩만 센다.
+func TestIPSyncReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var broken atomic.Bool
+		s := newIPSyncBench(newIPSyncBook(), ipSyncPipe(ipSyncEcho), func(ctx context.Context, read ipSyncRead) error {
+			if broken.Load() {
+				return errIPSyncTest
+			}
+			return ipSyncAccept(ctx, read)
+		})
+		checkIPSyncReady(t, s, "시작 전", false, [4]uint64{})
+		defer startIPSync(s)()
+		synctest.Wait()
+		checkIPSyncReady(t, s, "첫 성공", true, [4]uint64{})
+
+		broken.Store(true)
+		time.Sleep(ipSyncStale - time.Millisecond)
+		synctest.Wait()
+		checkIPSyncReady(t, s, "3분 전", true, [4]uint64{})
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if s.ready() {
+			t.Fatal("마지막 성공에서 3분이 지났는데 준비된 것으로 봄")
+		}
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		checkIPSyncReady(t, s, "장기 실패", false, [4]uint64{0, 0, 1, 0})
+
+		broken.Store(false)
+		time.Sleep(ipSyncMaxBackoff)
+		synctest.Wait()
+		checkIPSyncReady(t, s, "복구", true, [4]uint64{0, 0, 1, 1})
+	})
+}
+
+// 장부를 읽지 못해 한 번도 성공하지 못한 경우도 장기 실패로 센다.
+func TestIPSyncNeverReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		book := newIPSyncBook()
+		book.fail(errIPSyncTest)
+		s := newIPSyncBench(book, ipSyncPipe(ipSyncEcho), ipSyncAccept)
+		defer startIPSync(s)()
+		time.Sleep(ipSyncStale - time.Millisecond)
+		synctest.Wait()
+		checkIPSyncReady(t, s, "3분 전", false, [4]uint64{})
+		time.Sleep(ipSyncMaxBackoff)
+		synctest.Wait()
+		checkIPSyncReady(t, s, "장기 실패", false, [4]uint64{1, 0, 1, 0})
+		book.fail(nil)
+		time.Sleep(ipSyncMaxBackoff)
+		synctest.Wait()
+		checkIPSyncReady(t, s, "복구", true, [4]uint64{1, 1, 1, 1})
+	})
+}
+
 func TestIPSyncTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newIPSyncBench(newIPSyncBook(), ipSyncPipe(ipSyncSilent), ipSyncHang)

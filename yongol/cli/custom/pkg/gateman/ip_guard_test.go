@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const ipGuardTestConfig = `{"site":"site.example.invalid","bastionCertSHA256":"synthetic-print",` +
@@ -85,6 +86,12 @@ func TestOpenIPGuardBeforeStore(t *testing.T) {
 			}
 		})
 	}
+	t.Run("통문의 설정 없음", func(t *testing.T) {
+		dir := t.TempDir()
+		if g, err := openIPGuard(context.Background(), dir, dir, serveTongmunHost); g != nil || err != errServeConfig {
+			t.Error("통문이 IP 방어 없이 열림")
+		}
+	})
 	t.Run("읽을 수 없는 설정", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(dir, "ip.json"), 0o700); err != nil {
@@ -100,6 +107,9 @@ func TestNilIPGuard(t *testing.T) {
 	var g *ipGuard
 	g.run(context.Background())
 	g.close()
+	if !g.ready(context.Background()) {
+		t.Error("nil인데 준비되지 않음")
+	}
 	config := &tls.Config{}
 	g.secure(config)
 	if config.ClientAuth != tls.NoClientCert || config.VerifyConnection != nil {
@@ -183,6 +193,89 @@ func TestIPGuardBefore(t *testing.T) {
 				t.Error("집계가 다름")
 			}
 		})
+	}
+}
+
+// 동기화 성공은 시각만 정해 흉내 낸다. 시각을 기록하는 과정은 ip_sync_test.go가 시험한다.
+func TestIPGuardReady(t *testing.T) {
+	f := &ipGuardTestFake{}
+	g := f.guard()
+	if !g.ready(t.Context()) {
+		t.Fatal("준비를 요구하지 않은 가드가 준비되지 않음")
+	}
+
+	worker := newIPSync("", nil, nil)
+	var storeErr error
+	checks := 0
+	g.require(worker, func(ctx context.Context) error {
+		checks++
+		if _, limited := ctx.Deadline(); !limited {
+			t.Error("장부 확인에 기한이 없음")
+		}
+		return storeErr
+	})
+	recent := time.Now()
+	old := recent.Add(-ipSyncStale)
+	for _, c := range []struct {
+		name         string
+		bastion, waf *time.Time
+		storeErr     error
+		ready        bool
+		checks       int
+		status       int // before의 상태. 장부 오류는 isBlocked에도 같이 낸다.
+	}{
+		{"시작", nil, nil, nil, false, 0, http.StatusServiceUnavailable},
+		{"Bastion만 성공", &recent, nil, nil, false, 0, http.StatusServiceUnavailable},
+		{"WAF만 성공", nil, &recent, nil, false, 0, http.StatusServiceUnavailable},
+		{"모두 성공", &recent, &recent, nil, true, 1, 0},
+		{"장부 장애", &recent, &recent, errIPGuardTest, false, 1, http.StatusServiceUnavailable},
+		{"장부 복구", &recent, &recent, nil, true, 1, 0},
+		{"오래된 Bastion", &old, &recent, nil, false, 0, http.StatusServiceUnavailable},
+		{"오래된 WAF", &recent, &old, nil, false, 0, http.StatusServiceUnavailable},
+		{"동기화 복구", &recent, &recent, nil, true, 1, 0},
+	} {
+		worker.bastion.last.Store(c.bastion)
+		worker.waf.last.Store(c.waf)
+		storeErr, f.blockedErr = c.storeErr, c.storeErr
+		checks = 0
+		if g.ready(t.Context()) != c.ready || checks != c.checks {
+			t.Errorf("%s: 준비 판정이나 장부 확인 수가 다름", c.name)
+		}
+
+		// 요청은 장부를 많아야 한 번만 조회하고, 동기화가 준비되지 않았으면 조회하지 않는다.
+		checks = 0
+		lookups, failed := f.lookups.Load(), g.failed.Load()
+		addr, status := g.before(httptest.NewRequest(http.MethodGet, "/", nil))
+		if status != c.status || addr.IsValid() != (c.status == 0) {
+			t.Errorf("%s: 상태 %d, want %d 또는 주소 반환이 다름", c.name, status, c.status)
+		}
+		if checks != 0 || f.lookups.Load()-lookups != uint64(c.checks) {
+			t.Errorf("%s: 요청의 장부 조회 수가 다름", c.name)
+		}
+		if (g.failed.Load()-failed == 1) != (c.status != 0) {
+			t.Errorf("%s: 오류 집계가 다름", c.name)
+		}
+	}
+
+	f.untrusted = true
+	worker.waf.last.Store(nil)
+	if _, status := g.before(httptest.NewRequest(http.MethodGet, "/", nil)); status != http.StatusForbidden {
+		t.Error("검증하지 못한 접속자에게 준비 상태를 드러냄")
+	}
+}
+
+// 격리 PostgreSQL에서만 돈다.
+func TestIPGuardLedger(t *testing.T) {
+	store := ipStoreTestOpen(t, ipStoreTestSite(t), nil)
+	if ipGuardLedger(store)(t.Context()) != nil {
+		t.Fatal("준비된 장부를 읽지 못함")
+	}
+	if ipGuardLedger(&ipStore{pool: store.pool, site: "none.example.invalid"})(t.Context()) != errIPStoreFailed {
+		t.Error("사이트 행이 없는데 준비된 것으로 봄")
+	}
+	store.close()
+	if ipGuardLedger(store)(t.Context()) != errIPStoreFailed {
+		t.Error("닫힌 연결을 고정 오류로 알리지 않음")
 	}
 }
 
@@ -282,8 +375,21 @@ func TestIPGuardReport(t *testing.T) {
 	g.failed.Store(4)
 	var out bytes.Buffer
 	g.report(&out)
-	if out.String() != "ip_rejected=1 ip_blocked=2 ip_added=3 ip_errors=4"+
-		" bastion_ok=5 bastion_errors=6 waf_ok=7 waf_errors=8\n" {
+	const base = "ip_rejected=1 ip_blocked=2 ip_added=3 ip_errors=4" +
+		" bastion_ok=5 bastion_errors=6 waf_ok=7 waf_errors=8"
+	if out.String() != base+"\n" {
 		t.Error("고정 형식의 한 줄이 아님")
+	}
+
+	worker := newIPSync("", nil, nil)
+	worker.bastion.stalled.Store(9)
+	worker.bastion.recovered.Store(10)
+	worker.waf.stalled.Store(11)
+	worker.waf.recovered.Store(12)
+	g.require(worker, func(context.Context) error { return nil })
+	out.Reset()
+	g.report(&out)
+	if out.String() != base+" bastion_stalled=9 bastion_recovered=10 waf_stalled=11 waf_recovered=12\n" {
+		t.Error("장기 실패와 복구 수가 고정 형식의 한 줄이 아님")
 	}
 }

@@ -97,11 +97,11 @@ func serveEntry(ctx context.Context, listener net.Listener, cert tls.Certificate
 			conn := r.Context().Value(entryConnKey{}).(net.Conn)
 			stop := context.AfterFunc(serving, func() { conn.Close() })
 			defer stop()
-			handler.ServeHTTP(w, r)
+			entryDeadlines.serve(handler, conn, w, r)
 		}),
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
 		Protocols: &protocols,
-		// 본문과 응답은 길게 스트리밍할 수 있어 전체 읽기·쓰기 기한을 두지 않는다.
+		// 본문과 업그레이드한 연결의 기한은 요청마다 달라 entryDeadlines가 건다. 응답에는 쓰기 기한을 두지 않는다.
 		ReadHeaderTimeout: entryHeaderWait,
 		IdleTimeout:       entryIdleWait,
 		MaxHeaderBytes:    entryHeaderMax,

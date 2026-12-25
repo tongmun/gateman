@@ -19,14 +19,19 @@ var errBodyContract = errors.New("지원하지 않는 본문 명세")
 // bodyContract는 요청 본문 명세다. 빈 값은 본문을 정의하지 않은 작업이다.
 type bodyContract struct {
 	required bool
-	// media의 키는 소문자 매체 형식이다. 스키마가 없는 형식의 값은 nil이다.
-	media map[string]*jsonschema.Schema
+	// media의 키는 소문자 매체 형식이다. 값은 비어 있지 않은 본문을 그 형식의 명세와 대조한다.
+	media map[string]bodyCheck
 	// html은 HTML을 허용한 최상위 필드의 RFC 6901 포인터다. bodyHTMLMedia 본문에만 적용한다.
 	html map[string]bool
 }
 
-// bodyHTMLMedia는 HTML 필드를 선언할 수 있는 유일한 매체 형식이다.
-const bodyHTMLMedia = "application/json"
+type bodyCheck func(body []byte) contractIssue
+
+const (
+	bodyHTMLMedia = "application/json" // HTML 필드를 선언할 수 있는 유일한 매체 형식
+	bodyFormMedia = "application/x-www-form-urlencoded"
+	bodyTextMedia = "text/plain"
+)
 
 var bodyPointer = strings.NewReplacer("~", "~0", "/", "~1")
 
@@ -50,7 +55,7 @@ func compileBody(doc map[string]any, raw any) (*bodyContract, error) {
 	if !ok || len(content) == 0 {
 		return nil, errBodyContract
 	}
-	b.media = make(map[string]*jsonschema.Schema, len(content))
+	b.media = make(map[string]bodyCheck, len(content))
 	for name, value := range content {
 		media, ok := bodyMedia(name)
 		if _, exists := b.media[media]; !ok || exists {
@@ -59,11 +64,11 @@ func compileBody(doc map[string]any, raw any) (*bodyContract, error) {
 		if media == bodyHTMLMedia {
 			value, b.html = bodyHTML(value)
 		}
-		schema, err := compileBodyMedia(doc, value)
+		check, err := compileBodyMedia(doc, media, value)
 		if err != nil {
 			return nil, err
 		}
-		b.media[media] = schema
+		b.media[media] = check
 	}
 	return b, nil
 }
@@ -95,20 +100,57 @@ func bodyHTML(raw any) (any, map[string]bool) {
 	return object, pointers
 }
 
-func compileBodyMedia(doc map[string]any, raw any) (*jsonschema.Schema, error) {
+// compileBodyMedia는 media에 맞는 검사를 만든다. 스키마는 JSON 계열에서만 생략할 수 있다.
+func compileBodyMedia(doc map[string]any, media string, raw any) (bodyCheck, error) {
 	object, ok := raw.(map[string]any)
 	if !ok || !bodyFields(object, "schema", "example", "examples") {
 		return nil, errBodyContract
 	}
 	value, exists := object["schema"]
-	if !exists {
-		return nil, nil
+	switch media {
+	case bodyFormMedia:
+		form, err := compileBodyForm(doc, value)
+		if err != nil {
+			return nil, err
+		}
+		return form.check, nil
+	case bodyTextMedia:
+		shape, err := localObject(doc, value, "schemas")
+		if err != nil || shape["type"] != "string" {
+			return nil, errBodyContract
+		}
 	}
-	schema, err := compileSchema(doc, value)
-	if err != nil || schema == nil {
-		return nil, errBodyContract
+	var schema *jsonschema.Schema
+	if exists {
+		var err error
+		if schema, err = compileSchema(doc, value); err != nil || schema == nil {
+			return nil, errBodyContract
+		}
 	}
-	return schema, nil
+	if media == bodyTextMedia {
+		return func(body []byte) contractIssue { return checkBodyText(schema, body) }, nil
+	}
+	return func(body []byte) contractIssue { return checkBodyJSON(schema, body) }, nil
+}
+
+// checkBodyText는 본문 전체를 문자열 하나로 검증한다. 끝의 줄바꿈도 값에 든다.
+func checkBodyText(schema *jsonschema.Schema, body []byte) contractIssue {
+	if !utf8.Valid(body) || schema.Validate(string(body)) != nil {
+		return contractBody
+	}
+	return contractOK
+}
+
+// checkBodyJSON의 schema가 nil이면 문법만 확인한다.
+func checkBodyJSON(schema *jsonschema.Schema, body []byte) contractIssue {
+	value, issue := decodeBody(body)
+	if issue != contractOK {
+		return issue
+	}
+	if schema != nil && schema.Validate(value) != nil {
+		return contractBody
+	}
+	return contractOK
 }
 
 // bodyFields는 확장 필드(x-)와 names 외의 필드가 없는지 확인한다.
@@ -125,8 +167,8 @@ func bodyFields(object map[string]any, names ...string) bool {
 	return true
 }
 
-// bodyMedia는 명세의 매체 형식을 정규화한다. JSON 계열만 받고,
-// 파라미터는 JSON의 기본값과 같은 charset=utf-8만 받는다.
+// bodyMedia는 명세의 매체 형식을 정규화한다. JSON 계열, 양식, 일반 텍스트만 받고,
+// 파라미터는 charset=utf-8만 받는다. 생략하면 세 형식 모두 UTF-8로 본다.
 func bodyMedia(name string) (string, bool) {
 	media, params, err := mime.ParseMediaType(name)
 	if err != nil || strings.Contains(media, "*") || !bodyCharset(params) {
@@ -138,7 +180,8 @@ func bodyMedia(name string) (string, bool) {
 		}
 	}
 	_, subtype, ok := strings.Cut(media, "/")
-	return media, ok && (media == "application/json" || strings.HasSuffix(subtype, "+json"))
+	return media, ok && (media == "application/json" || media == bodyFormMedia || media == bodyTextMedia ||
+		strings.HasSuffix(subtype, "+json"))
 }
 
 func bodyCharset(params map[string]string) bool {
@@ -156,28 +199,21 @@ func (b *bodyContract) check(r *request, body []byte) contractIssue {
 	if b.media == nil {
 		return contractExtra
 	}
-	schema, issue := b.match(r.headerValues("Content-Type"))
+	check, issue := b.match(r.headerValues("Content-Type"))
 	if issue != contractOK {
 		return issue
 	}
-	// 압축된 본문은 풀지 않으므로 JSON 위반으로 단정하지 않는다.
+	// 압축된 본문은 풀지 않으므로 본문 위반으로 단정하지 않는다.
 	for _, encoding := range r.headerValues("Content-Encoding") {
 		if !strings.EqualFold(strings.TrimSpace(encoding), "identity") {
 			return contractUnsupported
 		}
 	}
-	value, issue := decodeBody(body)
-	if issue != contractOK {
-		return issue
-	}
-	if schema != nil && schema.Validate(value) != nil {
-		return contractBody
-	}
-	return contractOK
+	return check(body)
 }
 
-// match는 Content-Type에 맞는 스키마를 고른다. charset 외의 파라미터는 판정에 쓰지 않는다.
-func (b *bodyContract) match(types []string) (*jsonschema.Schema, contractIssue) {
+// match는 Content-Type에 맞는 검사를 고른다. charset 외의 파라미터는 판정에 쓰지 않는다.
+func (b *bodyContract) match(types []string) (bodyCheck, contractIssue) {
 	if len(types) > 1 {
 		return nil, contractAmbiguous
 	}
@@ -189,11 +225,11 @@ func (b *bodyContract) match(types []string) (*jsonschema.Schema, contractIssue)
 	if err != nil && strings.Contains(err.Error(), "duplicate parameter") {
 		return nil, contractAmbiguous
 	}
-	schema, exists := b.media[media]
+	check, exists := b.media[media]
 	if err != nil || !exists || !bodyCharset(params) {
 		return nil, contractMedia
 	}
-	return schema, contractOK
+	return check, contractOK
 }
 
 // decodeBody는 UTF-8로 된 JSON 값 하나를 읽는다. 숫자는 json.Number로 보존한다.
@@ -214,12 +250,7 @@ func decodeBodyValue(dec *json.Decoder) (any, contractIssue) {
 	}
 	switch t := token.(type) {
 	case json.Number:
-		// 큰 지수는 big.Rat이 거대한 정수로 펼치므로 문자열만 보고 먼저 거른다.
-		if !bodyExponent(t.String()) {
-			return nil, contractUnsupported
-		}
-		// 소수 자릿수가 지나쳐 big.Rat이 거부하는 수는 스키마 검증기도 비교할 수 없다.
-		if _, ok := new(big.Rat).SetString(t.String()); !ok {
+		if !bodyNumber(t.String()) {
 			return nil, contractUnsupported
 		}
 	case json.Delim:
@@ -229,6 +260,17 @@ func decodeBodyValue(dec *json.Decoder) (any, contractIssue) {
 		return decodeBodyArray(dec)
 	}
 	return token, contractOK
+}
+
+// bodyNumber는 문법이 맞는 숫자를 스키마 검증기가 비교할 수 있는지 본다.
+func bodyNumber(number string) bool {
+	// 큰 지수는 big.Rat이 거대한 정수로 펼치므로 문자열만 보고 먼저 거른다.
+	if !bodyExponent(number) {
+		return false
+	}
+	// 소수 자릿수가 지나쳐 big.Rat이 거부하는 수는 스키마 검증기도 비교할 수 없다.
+	_, ok := new(big.Rat).SetString(number)
+	return ok
 }
 
 // bodyExponent는 JSON 숫자의 지수 절댓값이 앞의 0을 빼고 세 자리 이하인지 본다.

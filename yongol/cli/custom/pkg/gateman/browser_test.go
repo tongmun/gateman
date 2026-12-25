@@ -372,7 +372,7 @@ func tongctlTestSocket(t *testing.T, key string) {
 	defer log.SetOutput(previous)
 
 	seen, received := make(chan *http.Request, 1), make(chan string, 1)
-	h, e := injectionProxyHandler(t, serveModeTongmun, mustContract(t), func(w http.ResponseWriter, r *http.Request) {
+	h, e := injectionProxyHandler(t, serveModeTongmun, observeTestContract(t, observeTestTongmun), func(w http.ResponseWriter, r *http.Request) {
 		seen <- r.Clone(r.Context())
 		conn, stream, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -458,7 +458,7 @@ func TestTongctlSocketUpstreamRefusal(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		io.WriteString(w, answer)
 	}
-	served, _ := injectionProxyHandler(t, serveModeTongmun, mustContract(t), refuse)
+	served, _ := injectionProxyHandler(t, serveModeTongmun, observeTestContract(t, observeTestTongmun), refuse)
 	origin, roots := proxyTestUpstream(t, refuse)
 	keys := []string{tongctlTestKey(0), tongctlTestHexKey(0xa1)}
 	meta := make(chan *http.Request, len(keys))
@@ -626,7 +626,8 @@ func TestServeProxyRefusesTongctlSocket(t *testing.T) {
 	}
 }
 
-// tongctl의 키는 통문의 /ws에서만 통하고, 업그레이드가 아닌 /ws 요청은 전과 같이 넘긴다.
+// tongctl의 키는 통문의 /ws에서만 통한다. 업그레이드가 아닌 /ws 요청은 명세를 집행하는 통문만 거절하고,
+// 독립 웹서비스는 관찰만 하고 넘긴다.
 func TestServeProxySeparatesTongctlSocket(t *testing.T) {
 	plain := func(r *http.Request) {
 		r.Header.Del("Connection")
@@ -642,11 +643,11 @@ func TestServeProxySeparatesTongctlSocket(t *testing.T) {
 		{"독립 웹서비스의 브라우저 경로", serveModeWebsite, "/ws/tongmun", nil, http.StatusBadRequest},
 		{"통문의 브라우저 경로에 키만 보냄", serveModeTongmun, "/ws/tongmun", nil, http.StatusForbidden},
 		{"독립 웹서비스의 일반 요청", serveModeWebsite, "/ws", plain, http.StatusNoContent},
-		{"통문의 일반 요청", serveModeTongmun, "/ws", plain, http.StatusNoContent},
+		{"통문의 일반 요청", serveModeTongmun, "/ws", plain, http.StatusBadRequest},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var reached atomic.Int32
-			h, e := injectionProxyHandler(t, c.mode, mustContract(t), func(w http.ResponseWriter, _ *http.Request) {
+			h, e := injectionProxyHandler(t, c.mode, observeTestContract(t, observeTestTongmun), func(w http.ResponseWriter, _ *http.Request) {
 				reached.Add(1)
 				w.WriteHeader(http.StatusNoContent)
 			})

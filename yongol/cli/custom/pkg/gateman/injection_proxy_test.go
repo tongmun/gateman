@@ -55,7 +55,8 @@ func TestInjectionProxyForwardsOrRefuses(t *testing.T) {
 		file     = "/v1/files/content"
 	)
 	markup := `{"text":"` + injectionTestHTML + `"}`
-	plain, html := mustContract(t), injectionProxyHTML(t)
+	// 통문은 명세를 집행하므로 시험하는 경로와 쿼리를 선언한 명세를 쓴다.
+	plain, html, strict := mustContract(t), injectionProxyHTML(t), enforcementContract(t)
 	for _, c := range []struct {
 		name, mode       string
 		contract         *contract
@@ -81,14 +82,14 @@ func TestInjectionProxyForwardsOrRefuses(t *testing.T) {
 		{"크기 초과", website, plain, "POST", "/notes", jsonType, injectionProxyText(inspectBodyLimit + 1), false, 413, 0, 0},
 		{"미상 길이 크기 초과", website, plain, "POST", "/notes", jsonType, injectionProxyText(inspectBodyLimit + 1), true, 413, 0, 0},
 		{"웹사이트의 바이너리", website, plain, "PUT", file, fileType, "synthetic", false, 415, 0, 0},
-		{"통문 큰 JSON", tongmun, plain, "POST", message, jsonType, injectionProxyText(inspectTongmunLimit), false, 201, 1, 0},
-		{"통문 미상 길이", tongmun, plain, "POST", message, jsonType, injectionProxyText(inspectBodyLimit + 1), true, 201, 1, 0},
-		{"통문 크기 초과", tongmun, plain, "POST", message, jsonType, injectionProxyText(inspectTongmunLimit + 1), false, 413, 0, 0},
-		{"통문 미상 길이 초과", tongmun, plain, "POST", message, jsonType, injectionProxyText(inspectTongmunLimit + 1), true, 413, 0, 0},
-		{"통문 위협", tongmun, plain, "POST", message, jsonType, markup, false, 403, 1, 0},
-		{"통문 파일", tongmun, plain, "PUT", file, fileType, "\x00\xff" + injectionTestXSS, false, 201, 0, 1},
-		{"통문 파일의 쿼리 위협", tongmun, plain, "PUT", file + "?q=%3Cb%3Ex%3C%2Fb%3E", fileType, "synthetic", false, 403, 0, 1},
-		{"통문 다른 경로의 바이너리", tongmun, plain, "PUT", "/v1/other", fileType, "synthetic", false, 415, 0, 0},
+		{"통문 큰 JSON", tongmun, strict, "POST", message, jsonType, injectionProxyText(inspectTongmunLimit), false, 201, 1, 0},
+		{"통문 미상 길이", tongmun, strict, "POST", message, jsonType, injectionProxyText(inspectBodyLimit + 1), true, 201, 1, 0},
+		{"통문 크기 초과", tongmun, strict, "POST", message, jsonType, injectionProxyText(inspectTongmunLimit + 1), false, 413, 0, 0},
+		{"통문 미상 길이 초과", tongmun, strict, "POST", message, jsonType, injectionProxyText(inspectTongmunLimit + 1), true, 413, 0, 0},
+		{"통문 위협", tongmun, strict, "POST", message, jsonType, markup, false, 403, 1, 0},
+		{"통문 파일", tongmun, strict, "PUT", enforcementFileTarget, fileType, "\x00\xff" + injectionTestXSS, false, 201, 0, 1},
+		{"통문 파일의 쿼리 위협", tongmun, strict, "PUT", file + "?q=%3Cb%3Ex%3C%2Fb%3E", fileType, "synthetic", false, 403, 0, 1},
+		{"통문 다른 경로의 바이너리", tongmun, strict, "PUT", "/v1/other", fileType, "synthetic", false, 415, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var reached atomic.Int32
@@ -204,7 +205,7 @@ func TestLoadServeInspects(t *testing.T) {
 // 파일은 올리기가 끝나기 전에 첫 조각이 원본에 닿아야 한다.
 func TestInjectionProxyStreamsFile(t *testing.T) {
 	first := make(chan struct{})
-	h, _ := injectionProxyHandler(t, serveModeTongmun, mustContract(t), func(w http.ResponseWriter, r *http.Request) {
+	h, _ := injectionProxyHandler(t, serveModeTongmun, enforcementContract(t), func(w http.ResponseWriter, r *http.Request) {
 		head := make([]byte, 3)
 		if _, err := io.ReadFull(r.Body, head); err != nil {
 			return
@@ -215,7 +216,7 @@ func TestInjectionProxyStreamsFile(t *testing.T) {
 	})
 	address, pool, stop := entryTestStart(t, h)
 	conn := entryTestDial(t, address, pool)
-	if _, err := io.WriteString(conn, "PUT /v1/files/content HTTP/1.1\r\nHost: "+proxyTestHost+
+	if _, err := io.WriteString(conn, "PUT "+enforcementFileTarget+" HTTP/1.1\r\nHost: "+proxyTestHost+
 		"\r\nContent-Type: application/octet-stream\r\nContent-Length: 6\r\n\r\none"); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +237,7 @@ func TestInjectionProxyStreamsFile(t *testing.T) {
 }
 
 func TestInjectionProxyKeepsBrowserSocket(t *testing.T) {
-	h, e := injectionProxyHandler(t, serveModeTongmun, mustContract(t), func(w http.ResponseWriter, _ *http.Request) {
+	h, e := injectionProxyHandler(t, serveModeTongmun, enforcementContract(t), func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			return
@@ -275,7 +276,7 @@ func TestInjectionProxyKeepsBrowserSocket(t *testing.T) {
 func TestInjectionProxyLargeBodySlots(t *testing.T) {
 	entered, release := make(chan struct{}, serveLargeBodies), make(chan struct{})
 	var free atomic.Int32
-	h, _ := injectionProxyHandler(t, serveModeTongmun, mustContract(t), func(w http.ResponseWriter, r *http.Request) {
+	h, _ := injectionProxyHandler(t, serveModeTongmun, enforcementContract(t), func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		if r.URL.Path == "/v1/hold" {
 			entered <- struct{}{}
@@ -317,7 +318,7 @@ func TestInjectionProxyLargeBodySlots(t *testing.T) {
 	if got := send(ctx, "POST", "/v1/free", jsonType, `{"text":"word"}`); got != http.StatusCreated {
 		t.Errorf("작은 본문: 상태 %d", got)
 	}
-	if got := send(ctx, "PUT", "/v1/files/content", "application/octet-stream", large); got != http.StatusCreated {
+	if got := send(ctx, "PUT", enforcementFileTarget, "application/octet-stream", large); got != http.StatusCreated {
 		t.Errorf("파일: 상태 %d", got)
 	}
 

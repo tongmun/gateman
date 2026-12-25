@@ -77,6 +77,9 @@ func Serve(ctx tm.Context, _ tm.Backing) error {
 		return err
 	}
 	defer guard.close()
+	if err := e.requireGuard(guard); err != nil {
+		return err
+	}
 	e.observer.guard = guard
 	return e.run(run, func(address string) (net.Listener, error) { return net.Listen("tcp", address) })
 }
@@ -205,11 +208,12 @@ func serveProxy(c serveConfig, roots *x509.CertPool, e *entryObserver) (http.Han
 	if err != nil {
 		return nil, errServeConfig
 	}
-	tongmun, refuse := c.mode == serveModeTongmun, proxyRefusal
+	tongmun, refuse, observe := c.mode == serveModeTongmun, proxyRefusal, e.observe
 	if tongmun {
-		refuse = tongmunRefusal
+		// serveInspect가 명세 집행까지 통과시킨 요청만 observe에 닿는다.
+		refuse, observe = tongmunRefusal, e.observeEnforced
 	}
-	return fixedProxy(c.host, upstream, roots, e.observe, refuse, serveInspect(e, tongmun))
+	return fixedProxy(c.host, upstream, roots, observe, refuse, serveInspect(e, tongmun))
 }
 
 // serveInspect는 요청을 검사해 집계하고, 본문 자리를 돌려주는 함수와 거절할 상태를 돌려준다. 상태 0은 통과다.
@@ -235,7 +239,12 @@ func serveInspect(e *entryObserver, tongmun bool) func(*http.Request) (func(), i
 		}
 		result := evaluateInjection(r, tongmun, allowHTML)
 		e.recordInjection(result)
-		return release, e.guard.after(r.Context(), addr, result)
+		status = e.guard.after(r.Context(), addr, result)
+		if status == 0 && tongmun {
+			// 계약 위반은 IP 위반으로 올리지 않으므로 IP 방어 뒤에 집행한다.
+			status = e.enforceContract(r, result.skipped)
+		}
+		return release, status
 	}
 }
 
@@ -254,27 +263,66 @@ func serveBodySlots(r *http.Request, tongmun bool, small, large chan struct{}) c
 }
 
 // run은 리스너를 모두 연 뒤 중계한다. 하나라도 끝나면 나머지도 멈추고, 정리가 끝난 뒤 첫 오류를 돌려준다.
+// IP 방어가 있는 통문은 준비 확인 리스너부터 열고, 방어가 준비된 뒤에 외부 리스너를 연다.
 func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.Listener, error)) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	https, err := listen(serveHTTPSAddress)
-	if err != nil {
-		return errServeListen
-	}
-	defer https.Close()
 	var guard *ipGuard
 	if e.observer != nil {
 		guard = e.observer.guard
 	}
-	tasks := []func() error{func() error { return serveEntry(ctx, https, e.cert, e.handler, guard.secure) }}
-	if e.relay != "" {
-		raw, err := listen(serveRelayAddress)
-		if err != nil {
-			return errServeListen
+	var ready func(context.Context) bool
+	if guard != nil && e.relay != "" {
+		ready = guard.ready
+	}
+	return e.runGuarded(ctx, listen, guard, ready)
+}
+
+// runGuarded는 ready가 nil이면 준비를 기다리지 않고 준비 확인 리스너도 열지 않는다.
+func (e *servedEntry) runGuarded(ctx context.Context, listen func(address string) (net.Listener, error),
+	guard *ipGuard, ready func(context.Context) bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var opened []net.Listener
+	defer func() {
+		for _, listener := range opened {
+			listener.Close()
 		}
-		defer raw.Close()
-		tasks = append(tasks, func() error { return relayTLS(ctx, raw, e.relay) })
+	}()
+	open := func(address string) (net.Listener, error) {
+		listener, err := listen(address)
+		if err != nil {
+			return nil, errServeListen
+		}
+		opened = append(opened, listener)
+		return listener, nil
+	}
+	// entries는 외부 리스너를 모두 열고, 아직 시작하지 않은 중계 작업을 돌려준다.
+	entries := func() ([]func() error, error) {
+		https, err := open(serveHTTPSAddress)
+		if err != nil {
+			return nil, err
+		}
+		tasks := []func() error{func() error { return serveEntry(ctx, https, e.cert, e.handler, guard.secure) }}
+		if e.relay != "" {
+			raw, err := open(serveRelayAddress)
+			if err != nil {
+				return nil, err
+			}
+			tasks = append(tasks, func() error { return relayTLS(ctx, raw, e.relay) })
+		}
+		return tasks, nil
+	}
+
+	var tasks []func() error
+	var probe net.Listener
+	var err error
+	if ready == nil {
+		tasks, err = entries()
+	} else {
+		probe, err = open(readinessAddress)
+	}
+	if err != nil {
+		return err
 	}
 
 	if e.observer != nil {
@@ -303,18 +351,35 @@ func (e *servedEntry) run(ctx context.Context, listen func(address string) (net.
 		}()
 	}
 
-	results := make(chan error, len(tasks))
-	for _, task := range tasks {
-		go func() { results <- task() }()
+	results := make(chan error)
+	running := 0
+	start := func(task func() error) {
+		running++
+		go func() {
+			err := task()
+			if err == nil && ctx.Err() == nil {
+				err = errServeStopped
+			}
+			cancel() // 준비를 기다리는 중이어도 바로 멈추게 한다.
+			results <- err
+		}()
 	}
 	var first error
-	for range tasks {
-		err := <-results
-		if err == nil && ctx.Err() == nil {
-			err = errServeStopped
+	state := &readiness{check: ready}
+	if ready != nil {
+		start(func() error { return state.serve(ctx, probe) })
+		if state.wait(ctx) {
+			if tasks, first = entries(); first != nil {
+				cancel()
+			}
 		}
-		cancel()
-		if first == nil {
+	}
+	for _, task := range tasks {
+		start(task)
+	}
+	state.opened.Store(len(tasks) != 0)
+	for range running {
+		if err := <-results; first == nil {
 			first = err
 		}
 	}

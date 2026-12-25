@@ -54,8 +54,12 @@ func inspectFields(r *http.Request, tongmun bool, scan func(value, pointer strin
 
 // inspectFile은 매체 형식을 뺀 통문 파일 예외의 조건을 본다. 본문은 읽지 않는다.
 func inspectFile(r *http.Request) bool {
-	return r.Method == http.MethodPut && r.URL.RawPath == "" && r.URL.Path == "/v1/files/content" &&
-		r.ContentLength >= 1 && r.ContentLength <= inspectTongmunLimit
+	return inspectFilePut(r) && r.ContentLength >= 1 && r.ContentLength <= inspectTongmunLimit
+}
+
+// inspectFilePut은 통문 파일 예외의 메서드와 경로인지만 본다.
+func inspectFilePut(r *http.Request) bool {
+	return r.Method == http.MethodPut && r.URL.RawPath == "" && r.URL.Path == "/v1/files/content"
 }
 
 // inspectTongmunPath는 /v1/ 아래의 정규 경로인지 본다. 점 구간, 빈 구간, 표준과 다른 퍼센트 표기는 받지 않는다.
@@ -140,11 +144,15 @@ func inspectRead(r *http.Request, limit int64) ([]byte, bool) {
 		n, err = io.ReadFull(original, body)
 		body = body[:n]
 	}
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(body), original), original}
+	r.Body = &inspectedBody{io.MultiReader(bytes.NewReader(body), original), original, body}
 	return body, err == nil
+}
+
+// inspectedBody는 inspectRead가 되돌려 놓은 본문이다. data는 검사한 바이트이며 고치지 않는다.
+type inspectedBody struct {
+	io.Reader
+	io.Closer
+	data []byte
 }
 
 // inspectPairs는 &로 나눈 이름과 값을 중복까지 모두 넘긴다. 세미콜론은 구분자가 아니라 값의 일부로 본다.

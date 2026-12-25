@@ -132,7 +132,7 @@ func TestLoadServe(t *testing.T) {
 		want   error
 	}{
 		{"웹사이트", nil, "", nil},
-		{"통문", map[string]string{"entry.json": serveTestTongmun, "tongmun.yaml": contractSpec,
+		{"통문", map[string]string{"entry.json": serveTestTongmun, "tongmun.yaml": contractSpec + observeTestTongmun,
 			"tls.crt": tongmunCert, "tls.key": tongmunKey}, serveTongmunRelay, nil},
 		{"설정 없음", map[string]string{"entry.json": ""}, "", errServeConfig},
 		{"설정 오류", map[string]string{"entry.json": "synthetic-secret"}, "", errServeConfig},
@@ -201,17 +201,17 @@ func TestLoadServe(t *testing.T) {
 
 func TestServeProxyMode(t *testing.T) {
 	for _, c := range []struct {
-		text   string
-		status int // Origin 없는 알림 WebSocket에 대한 답
+		text, observe string // 통문은 명세를 집행하므로 정적 경로를 선언한다.
+		status        int    // Origin 없는 알림 WebSocket에 대한 답
 	}{
-		{serveTestWebsite, http.StatusBadRequest},
-		{serveTestTongmun, http.StatusForbidden},
+		{serveTestWebsite, "", http.StatusBadRequest},
+		{serveTestTongmun, observeTestTongmun, http.StatusForbidden},
 	} {
 		config, err := parseServeConfig([]byte(c.text))
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := newEntryObserver(mustContract(t))
+		e := newEntryObserver(observeTestContract(t, c.observe))
 		h, err := serveProxy(config, x509.NewCertPool(), e)
 		if err != nil {
 			t.Fatal(err)

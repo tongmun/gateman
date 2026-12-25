@@ -8,8 +8,9 @@ commands:
   "gateman check":
     kind: action
     summary: 합성 통문 요청 한 건의 검증
-    description: 합성 JSON만 받는다. 민감정보나 실서비스의 요청을 입력하지 않는다.
+    description: UTF-8로 인코딩한 합성 JSON 한 건을 표준입력으로 1MiB까지 받는다. 위치 인자로는 받지 않는다. 민감정보나 실서비스의 요청을 입력하지 않는다.
     x-tangdown: Check
+    x-yongol-stdin: input
     args:
       - name: input
         summary: synthetic이 true인 합성 요청 JSON 한 건
@@ -18,5 +19,5 @@ commands:
   "gateman serve":
     kind: action
     summary: 외부 진입점 한 곳의 요청을 고정된 원본으로 전달
-    description: 인자를 받지 않는다. /etc/gateman/entry.json의 설정으로 실행한다. 일반 쿼리와 JSON·폼·텍스트 본문을 검사해 XSS, SQL 삽입, HTML 태그가 있으면 403으로 거절한다. 서비스가 허용 목록 방식으로 정제하는 필드는 OpenAPI 3.1의 application/json 본문 최상위에 type string과 contentMediaType text/html을 직접 선언한 경우에만 HTML과 XSS 검사에서 제외한다. SQL 삽입 검사에는 예외가 없다. 통과한 입력은 고치지 않고 전달한다. 본문은 64KiB, 통문의 /v1/ JSON은 1MiB까지 받는다. 검사 없이 스트리밍하는 바이너리는 통문의 PUT /v1/files/content에 보낸 application/octet-stream 1바이트~1MiB뿐이다. 잘못된 입력은 400, 크기 초과는 413, 지원하지 않는 형식은 415, 내부 오류는 503으로 거절한다. 입력 원문은 기록하지 않는다. ip.json을 추가하면 바스티온 상호 TLS와 전용 PostgreSQL 장부를 요구한다. 확정한 XSS·SQL 삽입은 IP별 1분부터 배증해 차단하고 바스티온에 동기화한다. 32분 이상은 AWS WAF에도 반영한다. 차단 중에는 429를 반환한다.
+    description: 인자를 받지 않는다. /etc/gateman/entry.json의 설정으로 실행한다. 일반 쿼리와 JSON·폼·텍스트 본문을 검사해 XSS, SQL 삽입, HTML 태그가 있으면 403으로 거절한다. 서비스가 허용 목록 방식으로 정제하는 필드는 OpenAPI 3.1의 application/json 본문 최상위에 type string과 contentMediaType text/html을 직접 선언한 경우에만 HTML과 XSS 검사에서 제외한다. SQL 삽입 검사에는 예외가 없다. 통과한 입력은 고치지 않고 전달한다. 본문은 64KiB, 통문의 /v1/ JSON은 1MiB까지 받는다. 검사 없이 스트리밍하는 바이너리는 통문의 PUT /v1/files/content에 보낸 application/octet-stream 1바이트~1MiB뿐이다. 잘못된 입력은 400, 크기 초과는 413, 지원하지 않는 형식은 415, 내부 오류는 503으로 거절한다. 입력 원문은 기록하지 않는다. 통문은 ip.json과 바스티온 상호 TLS 및 전용 PostgreSQL 장부가 필수다. 바스티온과 WAF 최초 동기화 후 외부 연결을 받는다. 내부 8081의 GET /readyz로 준비 상태를 확인한다. 통문 OpenAPI에 없는 경로·메서드는 404·405, 잘못된 필드·중복·미정의 쿼리는 400, 매체 불일치는 415로 거절한다. 독립 사이트는 계약 이상을 관찰한다. 일반 본문 15초, 파일 유휴 60초, WSS 유휴 5분을 적용한다. 확정한 XSS·SQL 삽입은 IP별 1분부터 배증해 차단하고 바스티온에 동기화한다. 32분 이상은 AWS WAF에도 반영한다. 차단 중에는 429를 반환한다.
     x-tangdown: Serve

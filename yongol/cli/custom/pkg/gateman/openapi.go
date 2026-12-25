@@ -82,6 +82,7 @@ type contract struct {
 type contractPathItem struct {
 	segments   []contractSegment
 	static     bool
+	exact      string                       // 관측 확장으로 선언한 경로. 비어 있지 않으면 요청 경로의 원문과 같아야 한다.
 	operations map[string]contractOperation // 키는 대문자 메서드
 }
 
@@ -128,6 +129,11 @@ func compileContract(spec []byte) (*contract, error) {
 	if len(c.routes) == 0 { // 그대로 쓰면 모든 요청이 없는 경로가 된다.
 		return nil, errContractPaths
 	}
+	observed, err := compileObserve(doc, c.routes)
+	if err != nil {
+		return nil, err
+	}
+	c.routes = append(c.routes, observed...)
 	return c, nil
 }
 
@@ -169,6 +175,9 @@ func (c *contract) match(escaped string) (*contractPathItem, map[string]string) 
 	var captures map[string]string
 	for i := range c.routes {
 		item := &c.routes[i]
+		if item.exact != "" && item.exact != escaped {
+			continue
+		}
 		values, ok := item.capture(parts)
 		if !ok {
 			continue

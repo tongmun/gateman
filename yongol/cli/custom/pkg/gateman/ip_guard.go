@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	ipGuardSocket = "/run/gateman/bastion.sock"
+	ipGuardSocket = "/run/gateman/sync/bastion.sock"
 	// 장부가 멈춰도 요청이 끝없이 기다리지 않게 한다.
 	ipGuardTimeout = 3 * time.Second
 )
@@ -76,14 +76,21 @@ type ipGuard struct {
 	syncTotals func() (bastionOK, bastionErrors, wafOK, wafErrors uint64)
 	closeStore func()
 
+	// 아래 셋은 require가 함께 정한다. nil이면 준비 상태를 따지지 않는다.
+	syncReady  func() bool
+	syncAlarms func() (bastionStalled, bastionRecovered, wafStalled, wafRecovered uint64)
+	checkStore func(context.Context) error
+
 	closing                          sync.Once
 	rejected, refused, added, failed atomic.Uint64
 }
 
-// openIPGuard는 ip.json이 없을 때만 nil을 돌려준다. 읽을 수 없거나 틀린 설정은 오류다.
+// openIPGuard는 통문이 아닌 사이트에 ip.json이 없을 때만 nil을 돌려준다. 읽을 수 없거나 틀린 설정은 오류다.
+// 통문은 ip.json이 꼭 있어야 하고, 장부와 두 동기화가 준비되기 전에는 요청을 받지 않는다.
 func openIPGuard(ctx context.Context, configDir, tlsDir, site string) (*ipGuard, error) {
+	tongmun := site == serveTongmunHost
 	data, err := os.ReadFile(filepath.Join(configDir, "ip.json"))
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && !tongmun {
 		return nil, nil
 	}
 	if err != nil {
@@ -112,7 +119,7 @@ func openIPGuard(ctx context.Context, configDir, tlsDir, site string) (*ipGuard,
 	}
 	worker := newIPSync(ipGuardSocket, store.snapshot, waf)
 	worker.list = store.ledger // WAF 정책 오류가 Bastion 동기화를 막지 않게 한다.
-	return &ipGuard{
+	guard := &ipGuard{
 		harden:     trust.secure,
 		viewer:     trust.viewer,
 		isBlocked:  store.blocked,
@@ -122,7 +129,43 @@ func openIPGuard(ctx context.Context, configDir, tlsDir, site string) (*ipGuard,
 		syncWake:   worker.wake,
 		syncTotals: worker.totals,
 		closeStore: store.close,
-	}, nil
+	}
+	if tongmun { // 바스티온은 통문의 목록만 받으므로 다른 사이트에 요구하면 영영 준비되지 않는다.
+		guard.require(worker, ipGuardLedger(store))
+	}
+	return guard, nil
+}
+
+// require는 요청을 받기 전에 동기화와 장부의 준비를 요구하게 한다. run과 요청 처리를 시작하기 전에만 부른다.
+func (g *ipGuard) require(worker *ipSync, check func(context.Context) error) {
+	g.syncReady, g.syncAlarms, g.checkStore = worker.ready, worker.alarms, check
+}
+
+// ipGuardLedger는 요청 처리에 쓰는 두 테이블을 지금 읽을 수 있는지 잠금 없이 확인한다.
+func ipGuardLedger(s *ipStore) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var revision int64
+		var recorded bool
+		if s.pool.QueryRow(ctx, `SELECT revision, EXISTS (SELECT 1 FROM ip_blocks WHERE site = $1) FROM ip_sites WHERE site = $1`, s.site).
+			Scan(&revision, &recorded) != nil {
+			return errIPStoreFailed
+		}
+		return nil
+	}
+}
+
+// ready는 두 동기화가 최근에 성공했고 지금 장부를 읽을 수 있는지 본다. 결과를 저장하지 않아 복구하면 바로 참이 된다.
+// nil이거나 require를 부르지 않은 가드는 준비를 따지지 않으므로 참이다.
+func (g *ipGuard) ready(ctx context.Context) bool {
+	if g == nil || g.syncReady == nil {
+		return true
+	}
+	if !g.syncReady() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, ipGuardTimeout)
+	defer cancel()
+	return g.checkStore(ctx) == nil
 }
 
 // run은 ctx가 끝날 때까지 동기화한다. 남은 핸들러가 장부를 쓸 수 있으므로 장부는 닫지 않는다.
@@ -146,6 +189,7 @@ func (g *ipGuard) secure(config *tls.Config) {
 }
 
 // before는 통과할 요청에만 주소를 돌려준다. 상태가 0이 아니면 주소가 비어 after가 장부에 올리지 않는다.
+// 장부의 준비는 isBlocked의 조회 한 번으로 함께 확인하므로 ready를 부르지 않고 동기화 시각만 본다.
 func (g *ipGuard) before(r *http.Request) (netip.Addr, int) {
 	if g == nil {
 		return netip.Addr{}, 0
@@ -154,6 +198,10 @@ func (g *ipGuard) before(r *http.Request) (netip.Addr, int) {
 	if !ok || !addr.IsValid() {
 		g.rejected.Add(1)
 		return netip.Addr{}, http.StatusForbidden
+	}
+	if g.syncReady != nil && !g.syncReady() {
+		g.failed.Add(1)
+		return netip.Addr{}, http.StatusServiceUnavailable
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ipGuardTimeout)
 	defer cancel()
@@ -201,8 +249,14 @@ func (g *ipGuard) report(w io.Writer) {
 		return
 	}
 	bastionOK, bastionErrors, wafOK, wafErrors := g.syncTotals()
+	alarms := ""
+	if g.syncAlarms != nil {
+		bastionStalled, bastionRecovered, wafStalled, wafRecovered := g.syncAlarms()
+		alarms = fmt.Sprintf(" bastion_stalled=%d bastion_recovered=%d waf_stalled=%d waf_recovered=%d",
+			bastionStalled, bastionRecovered, wafStalled, wafRecovered)
+	}
 	fmt.Fprintf(w, "ip_rejected=%d ip_blocked=%d ip_added=%d ip_errors=%d"+
-		" bastion_ok=%d bastion_errors=%d waf_ok=%d waf_errors=%d\n",
+		" bastion_ok=%d bastion_errors=%d waf_ok=%d waf_errors=%d%s\n",
 		g.rejected.Load(), g.refused.Load(), g.added.Load(), g.failed.Load(),
-		bastionOK, bastionErrors, wafOK, wafErrors)
+		bastionOK, bastionErrors, wafOK, wafErrors, alarms)
 }

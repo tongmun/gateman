@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -107,6 +108,78 @@ func TestEntryObserverIssues(t *testing.T) {
 			}
 			wantEntry(t, e, map[contractIssue]uint64{tc.want: 1}, anomalies, 0)
 		})
+	}
+}
+
+// 통문은 원본 요청으로 집행한 결과를 세므로 관측에서 빠지는 OAuth query가 있어도 이상이 아니다.
+// 웹사이트는 집행하지 않으므로 같은 요청을 여전히 미지원으로 관찰한다.
+func TestEntryObserverEnforcedQuery(t *testing.T) {
+	const (
+		mark  = enforcementMarker
+		login = "/v1/login?code=" + mark + "&state=" + mark
+	)
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	c := enforcementContract(t)
+	broken := func(tm.Context, tm.Backing) (float64, any) { return 1, errors.New(mark) }
+	for _, tc := range []struct {
+		name, mode, target  string
+		anomaly             rule // nil이면 실제 정책
+		status              int
+		issues              map[contractIssue]uint64
+		anomalies, failures uint64
+		denied              contractIssue
+	}{
+		{"통문 OAuth query", serveModeTongmun, login, nil, http.StatusCreated,
+			map[contractIssue]uint64{contractOK: 1}, 0, 0, contractOK},
+		{"통문 query 없음", serveModeTongmun, "/v1/login/start", nil, http.StatusCreated,
+			map[contractIssue]uint64{contractOK: 1}, 0, 0, contractOK},
+		{"통문 정책 오류", serveModeTongmun, login, broken, http.StatusCreated,
+			map[contractIssue]uint64{contractOK: 1}, 0, 1, contractOK},
+		{"통문 미등록 query", serveModeTongmun, login + "&extra=" + mark, nil, http.StatusBadRequest,
+			map[contractIssue]uint64{}, 0, 0, contractExtra},
+		{"통문 중복 query", serveModeTongmun, login + "&code=" + mark, nil, http.StatusBadRequest,
+			map[contractIssue]uint64{}, 0, 0, contractAmbiguous},
+		{"웹사이트 OAuth query", serveModeWebsite, login, nil, http.StatusCreated,
+			map[contractIssue]uint64{contractUnsupported: 1}, 1, 0, contractOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reached atomic.Int32
+			h, e := injectionProxyHandler(t, tc.mode, c, func(w http.ResponseWriter, r *http.Request) {
+				reached.Add(1)
+				if r.RequestURI != tc.target {
+					t.Error("원본이 받은 경로나 쿼리가 다름")
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
+			if tc.anomaly != nil {
+				e.anomaly = tc.anomaly
+			}
+			var forwarded int32
+			if tc.status == http.StatusCreated {
+				forwarded = 1
+			}
+			w := enforcementCase{method: http.MethodGet, target: tc.target}.send(h)
+			if w.Code != tc.status || reached.Load() != forwarded {
+				t.Errorf("상태 %d, 원본 도달 %d, want %d, %d", w.Code, reached.Load(), tc.status, forwarded)
+			}
+			wantEntry(t, e, tc.issues, tc.anomalies, tc.failures)
+			wantDenials(t, e, tc.denied)
+			var totals bytes.Buffer
+			e.writeTotals(&totals)
+			if !strings.HasPrefix(totals.String(), fmt.Sprintf("observed=%d ", forwarded)) {
+				t.Errorf("관찰 수가 %d가 아님", forwarded)
+			}
+			if strings.Contains(totals.String()+fmt.Sprint(w.Header())+w.Body.String(), mark) {
+				t.Error("집계나 응답에 요청 내용이 남음")
+			}
+		})
+	}
+	if logs.Len() != 0 {
+		t.Errorf("표준 로그에 %d바이트가 남음", logs.Len())
 	}
 }
 
