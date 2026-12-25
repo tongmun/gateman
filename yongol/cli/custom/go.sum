@@ -1,0 +1,6 @@
+github.com/tangine/tangine/go v1.0.2 h1:ovrk67K3ZTvkjjPV3Fb0BQCMYR01HZjlt6jP0S+k8fU=
+github.com/tangine/tangine/go v1.0.2/go.mod h1:MlbeRSE10CreeXK6toPHFhcnqMAP8vwnkfB5kOXIP+c=
+github.com/tangine/tangstd/go v1.0.2 h1:bB5V0ZhQAXGzVLsPOJWiHcaoAGQEdPFLIO4VYHMcXJ8=
+github.com/tangine/tangstd/go v1.0.2/go.mod h1:g99pLG+5hrNGiz09jFhb4YSDPKEbsOqGeTlsRbnhCU8=
+go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
